@@ -485,7 +485,14 @@ def _vcdm_nonconformity(claims: Mapping[str, Any]) -> str | None:
 # --------------------------------------------------------------------------- #
 
 class SdJwtVcProofSuite:
-    """SD-JWT VC issuance, holder presentation, and verification."""
+    """SD-JWT VC issuance, holder presentation, and verification.
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0004 / ADR-0010 D3, default ``False``) adds the ML-DSA
+    algorithms to this suite's allow-list for the issuer JWT and the Key Binding JWT alike:
+    a holder ``cnf.jwk`` of kty ``AKP`` then verifies a KB-JWT signed with the ML-DSA
+    parameter set its REQUIRED ``alg`` member names (any other header ``alg`` is a
+    ``ClaimsInvalid`` before crypto). Off, an ML-DSA issuer JWT or KB-JWT is an
+    ``UnsupportedAlgorithm`` at the allow-list, before any crypto."""
 
     def __init__(
         self, *, leeway_s: int = DEFAULT_LEEWAY_S, hash_name: str = _DEFAULT_HASH,
@@ -1060,7 +1067,18 @@ class SdJwtVcProofSuite:
         reject_unknown_crit(header)
         if not isinstance(cnf, dict) or not isinstance(cnf.get("jwk"), dict):
             raise ClaimsInvalid("no cnf.jwk in the issuer JWT for key binding")
-        self._verify_signature(alg, cnf["jwk"], signing_input, signature, what="KB-JWT")
+        holder_jwk = cnf["jwk"]
+        if alg in ALLOWED_ALGS_PQ or holder_jwk.get("kty") == "AKP":
+            # EXPERIMENTAL ML-DSA (ADR-0010 D3), reachable only with allow_pq=True: an AKP
+            # key names its parameter set in its REQUIRED `alg` (RFC 9964), so the KB-JWT
+            # header alg must be exactly that one, checked before any crypto. Neither an
+            # ML-DSA-44 cnf key under an ML-DSA-65 KB-JWT nor an AKP key under ES256.
+            if holder_jwk.get("kty") != "AKP" or holder_jwk.get("alg") != alg:
+                raise ClaimsInvalid(
+                    f"KB-JWT alg {alg!r} does not match the cnf.jwk "
+                    f"(kty {safe_repr(holder_jwk.get('kty'))}, "
+                    f"alg {safe_repr(holder_jwk.get('alg'))})")
+        self._verify_signature(alg, holder_jwk, signing_input, signature, what="KB-JWT")
 
         # RFC 9901 §4.3: `iat` is REQUIRED; §7.3 step 5.5: within an acceptable window.
         # The nonce binds a KB-JWT to one transaction, but only the caller knows how old

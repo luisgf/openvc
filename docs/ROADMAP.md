@@ -72,8 +72,9 @@ signing/verification behind an explicit opt-in.
 Post-1.0, openvc grows only where the EU digital-identity stack requires it —
 consuming (never generating) OpenID4VP/HAIP presentations and their EU trust anchors,
 securing and issuing the credential formats themselves, tracking the JOSE/COSE and
-Data Integrity spec churn, and preparing for post-quantum (a first experimental ML-DSA
-rail has landed) — always additively, and never at the cost of the three invariants
+Data Integrity spec churn, and preparing for post-quantum (experimental ML-DSA now
+covers JOSE, COSE/mdoc, X.509, Data Integrity, did:key and XAdES —
+[ADR-0010](adr/ADR-0010-post-quantum-rollout.md); PQ JWE waits for an IETF identifier) — always additively, and never at the cost of the three invariants
 that are its entire reason to exist: **no state, no transport, dependency-light**,
 all three fail-closed. The milestones above sequence that; the out-of-scope list below
 is the standing boundary.

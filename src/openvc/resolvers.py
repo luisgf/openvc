@@ -59,6 +59,19 @@ from .status import (
 from .type_metadata import ResolveTypeMetadata
 
 
+def _check_allow_pq(allow_pq: Any) -> bool:
+    """*allow_pq* (**EXPERIMENTAL**, ADR-0010) for a status-list resolver: exactly ``True``
+    or ``False`` (type(), never truthiness), else :class:`StatusListError` when the
+    resolver is built. ``True`` lets the fetched list be signed with ML-DSA (the W3C list
+    through ``VerificationPolicy(allow_pq=True)``, the IETF token through
+    ``verify_status_list_token(..., allow_pq=True)``) and opts in the default DID
+    resolver built when *resolver* is ``None``. It is the resolver's own switch: the
+    pipeline's ``policy.allow_pq`` does not reach a resolver you built."""
+    if type(allow_pq) is not bool:
+        raise StatusListError(f"allow_pq must be True or False, got {type(allow_pq).__name__}")
+    return allow_pq
+
+
 def default_credential_schema_resolver(
     *, fetch: Any = https_bytes_fetch,
 ) -> ResolveCredentialSchema:
@@ -85,7 +98,7 @@ def default_type_metadata_resolver(
 def default_status_list_resolver(
     *, resolver: Any = None, jwt_vc_issuer_fetch: Any = None,
     leeway_s: int = 60, extra_contexts: Any = None, fetch: Any = https_text_fetch,
-    expected_issuer: str | None = None,
+    expected_issuer: str | None = None, allow_pq: bool = False,
 ) -> ResolveStatusList:
     """A ``resolve_status_list`` (W3C Bitstring) that fetches the status-list
     credential over the SSRF-guarded https fetch and **verifies** it through the
@@ -100,8 +113,13 @@ def default_status_list_resolver(
     in the JWT ``iss`` only) gets the verified signer filled in, on a copy, so
     ``require_status_issuer_binding`` can bind it (ADR-0006, #226). A body that names no
     ``id`` gets the JWT ``jti`` filled in the same way, so the status check can bind the
-    list to the URL the entry named (#377)."""
+    list to the URL the entry named (#377).
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010, default ``False``) accepts a list signed with
+    ML-DSA. It is this resolver's own switch, exactly ``True`` or ``False``: the
+    pipeline's ``policy.allow_pq`` does not reach it."""
     leeway_s = leeway_seconds(leeway_s, error=StatusListError)
+    allow_pq = _check_allow_pq(allow_pq)
 
     def resolve(url: str) -> dict:
         from .verify import VerificationPolicy, verify_credential
@@ -109,7 +127,8 @@ def default_status_list_resolver(
         _require_expected_issuer(_claimed_list_issuer(credential), expected_issuer)
         result = verify_credential(
             credential, resolver=resolver, jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
-            policy=VerificationPolicy(require_status=False, leeway_s=leeway_s),
+            policy=VerificationPolicy(require_status=False, leeway_s=leeway_s,
+                                      allow_pq=allow_pq),
             extra_contexts=extra_contexts)
         return authenticated_status_list(result)
     return resolve
@@ -118,13 +137,15 @@ def default_status_list_resolver(
 def default_status_list_token_resolver(
     *, resolver: Any = None, jwt_vc_issuer_fetch: Any = None,
     leeway_s: int = 60, fetch: Any = https_text_fetch,
-    expected_issuer: str | None = None,
+    expected_issuer: str | None = None, allow_pq: bool = False,
 ) -> ResolveStatusListToken:
     """A ``resolve_status_list_token`` (IETF) that fetches the ``statuslist+jwt``
     token over the SSRF-guarded https fetch, resolves the issuer key, verifies the
     token (typ + signature + ``exp`` + ``sub`` == the fetched URI, the IETF
-    anti-swap check), and returns its claims."""
+    anti-swap check), and returns its claims. *allow_pq* (**EXPERIMENTAL**) accepts an
+    ML-DSA-signed token, as on :func:`default_status_list_resolver`."""
     leeway_s = leeway_seconds(leeway_s, error=StatusListError)
+    allow_pq = _check_allow_pq(allow_pq)
 
     def resolve(uri: str) -> dict:
         from .proof._jws import parse_compact
@@ -137,10 +158,11 @@ def default_status_list_token_resolver(
             raise StatusListError(
                 "status list token has no string `iss` to resolve its key")
         _require_expected_issuer(iss, expected_issuer)
-        reg = resolver if resolver is not None else default_resolver()
+        reg = resolver if resolver is not None else default_resolver(allow_pq=allow_pq)
         jwk = _resolve_jose_key(reg, iss, kid, jwt_vc_issuer_fetch)
         return verify_status_list_token(
-            token, public_key_jwk=jwk, expected_uri=uri, leeway_s=leeway_s)
+            token, public_key_jwk=jwk, expected_uri=uri, leeway_s=leeway_s,
+            allow_pq=allow_pq)
     return resolve
 
 
@@ -294,7 +316,7 @@ def default_credential_schema_resolver_async(
 def default_status_list_resolver_async(
     *, resolver: Any = None, jwt_vc_issuer_fetch: Any = None,
     leeway_s: int = 60, extra_contexts: Any = None, fetch: Any = https_text_fetch_async,
-    expected_issuer: str | None = None,
+    expected_issuer: str | None = None, allow_pq: bool = False,
 ) -> AsyncResolveStatusList:
     """Async :func:`default_status_list_resolver` — fetches the status-list credential
     over the SSRF-guarded async fetch and **verifies** it through the async pipeline
@@ -302,6 +324,7 @@ def default_status_list_resolver_async(
     names its issuer and its ``id`` exactly as :func:`default_status_list_resolver`'s
     does."""
     leeway_s = leeway_seconds(leeway_s, error=StatusListError)
+    allow_pq = _check_allow_pq(allow_pq)
 
     async def resolve(url: str) -> dict:
         from .aio import verify_credential_async
@@ -310,7 +333,8 @@ def default_status_list_resolver_async(
         _require_expected_issuer(_claimed_list_issuer(credential), expected_issuer)
         result = await verify_credential_async(
             credential, resolver=resolver, jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
-            policy=VerificationPolicy(require_status=False, leeway_s=leeway_s),
+            policy=VerificationPolicy(require_status=False, leeway_s=leeway_s,
+                                      allow_pq=allow_pq),
             extra_contexts=extra_contexts)
         return authenticated_status_list(result)
     return resolve
@@ -319,12 +343,13 @@ def default_status_list_resolver_async(
 def default_status_list_token_resolver_async(
     *, resolver: Any = None, jwt_vc_issuer_fetch: Any = None,
     leeway_s: int = 60, fetch: Any = https_text_fetch_async,
-    expected_issuer: str | None = None,
+    expected_issuer: str | None = None, allow_pq: bool = False,
 ) -> AsyncResolveStatusListToken:
     """Async :func:`default_status_list_token_resolver` — fetches the ``statuslist+jwt``
     over the SSRF-guarded async fetch, resolves the issuer key via the async pipeline,
     and verifies the token (typ + signature + ``exp`` + ``sub`` == the fetched URI)."""
     leeway_s = leeway_seconds(leeway_s, error=StatusListError)
+    allow_pq = _check_allow_pq(allow_pq)
 
     async def resolve(uri: str) -> dict:
         from .aio import _resolve_jose_key_async, default_async_resolver
@@ -337,10 +362,11 @@ def default_status_list_token_resolver_async(
             raise StatusListError(
                 "status list token has no string `iss` to resolve its key")
         _require_expected_issuer(iss, expected_issuer)
-        reg = resolver if resolver is not None else default_async_resolver()
+        reg = resolver if resolver is not None else default_async_resolver(allow_pq=allow_pq)
         jwk = await _resolve_jose_key_async(reg, iss, kid, jwt_vc_issuer_fetch)
         return verify_status_list_token(
-            token, public_key_jwk=jwk, expected_uri=uri, leeway_s=leeway_s)
+            token, public_key_jwk=jwk, expected_uri=uri, leeway_s=leeway_s,
+            allow_pq=allow_pq)
     return resolve
 
 

@@ -32,7 +32,13 @@ from typing import Any, Mapping
 from .. import _json
 from ..multibase import encode_multibase
 from ._context_validation import check_context_before_expansion, validate_document
-from ._rdfc import CanonicalizationBudgetExceeded, budgeted_verification, canonicalize_nquads
+from ._rdfc import (
+    CanonicalizationBudgetExceeded,
+    budgeted_verification,
+    canonicalize_nquads,
+    new_canonicalizer,
+    to_rdf,
+)
 from ._verify_common import (
     DEFAULT_LEEWAY_S,
     CredentialExpired,
@@ -95,10 +101,23 @@ def _require_pyld() -> Any:
     return jsonld
 
 
-def _canonize(document: dict[str, Any], loader: Any) -> bytes:
+def _canonicalize_nquads_hashed(document: dict[str, Any], loader: Any, hash_name: str) -> str:
+    """RDFC-1.0 canonical N-Quads with the canonicalization's own hash algorithm set to
+    *hash_name* (RDFC-1.0 §4.4's "hash algorithm" parameter; SHA-256 is the default and the
+    one :func:`canonicalize_nquads` uses). The blank-node labels depend on it, so a suite
+    that mandates SHA-384 inside RDFC (``mldsa65-rdfc-2024``) needs this. Same budget, same
+    conversion as :func:`canonicalize_nquads`; only the hash differs."""
+    dataset = to_rdf(document, loader, produceGeneralizedRdf=False)
+    canonicalizer = new_canonicalizer()
+    canonicalizer.create_hash = getattr(hashlib, hash_name)    # pyld's hash factory hook
+    return str(canonicalizer.main(dataset, {"format": "application/n-quads"}))
+
+
+def _canonize(document: dict[str, Any], loader: Any, hash_name: str = "sha256") -> bytes:
     _require_pyld()
     try:
-        nquads = canonicalize_nquads(document, loader)
+        nquads = (canonicalize_nquads(document, loader) if hash_name == "sha256"
+                  else _canonicalize_nquads_hashed(document, loader, hash_name))
     except CanonicalizationBudgetExceeded:
         raise                                  # typed, and it names the ceiling
     except Exception as exc:

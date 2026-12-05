@@ -12,7 +12,8 @@ updates in order to revoke:
   ``DataIntegrityProofSuite.add_proof``): the status list is an ordinary VC.
 * :func:`build_status_list_token` / :func:`verify_status_list_token` — an IETF
   **status-list token** (``typ: statuslist+jwt``), signed and verified through the
-  shared JOSE path (allow-listed ``{ES256, ES384, EdDSA, Ed25519}``).
+  shared JOSE path (allow-listed ``{ES256, ES384, EdDSA, Ed25519}``; the **EXPERIMENTAL**
+  ML-DSA set only with an explicit ``allow_pq=True`` on each side, ADR-0010 D3).
 * :func:`build_status_list_entry` / :func:`build_token_status_reference` — the tiny
   pointer an issuer embeds in each *issued* credential/token so a verifier knows
   which list bit to read.
@@ -93,7 +94,12 @@ from ..proof._verify_common import (
     utc_instant,
 )
 from ..proof.errors import ClaimsInvalid
-from ..proof.vc_jwt import SigningKey, _carries_sd_jwt_marker
+from ..proof.vc_jwt import (
+    ALLOWED_ALGS,
+    ALLOWED_ALGS_PQ,
+    SigningKey,
+    _carries_sd_jwt_marker,
+)
 from ._decompress import MAX_DECOMPRESSED_BYTES
 from ._index import (
     brief,
@@ -544,6 +550,15 @@ def build_status_list_entry(
 # IETF Token Status List — the status-list token + the referencing claim
 # --------------------------------------------------------------------------- #
 
+def _check_allow_pq(allow_pq: Any) -> bool:
+    """*allow_pq*, checked: the EXPERIMENTAL ML-DSA names join a status-list token's JOSE
+    allow-list only for exactly ``True``. type(), never truthiness: the string ``"false"``
+    from a configuration must not switch the opt-in on."""
+    if type(allow_pq) is not bool:
+        raise StatusListError(f"allow_pq must be True or False, got {type(allow_pq).__name__}")
+    return allow_pq
+
+
 def build_status_list_token(
     *,
     signing_key: SigningKey,
@@ -554,6 +569,7 @@ def build_status_list_token(
     expires: datetime | int | float | None = None,
     ttl: int | None = None,
     issuer: str | None = None,
+    allow_pq: bool = False,
 ) -> str:
     """Build and sign an IETF status-list token (``typ: statuslist+jwt``).
 
@@ -575,6 +591,13 @@ def build_status_list_token(
     by that resolver (``StatusListError``): pass it unless the caller resolves the key
     some other way.
 
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010 D3, default ``False``) lets an
+    :class:`~openvc.keys.MLDSASigningKey` (``ML-DSA-44`` / ``-65`` / ``-87``, RFC 9964) sign
+    the token; without it such a key is refused before signing
+    (:class:`~openvc.proof.errors.UnsupportedAlgorithm`). It must be exactly ``True`` or
+    ``False``: anything else (the string ``"false"`` included) is a ``StatusListError``.
+    The verifier needs ``verify_status_list_token(..., allow_pq=True)`` too.
+
     *status_list* is a ``bytes``, ``bytearray``, ``memoryview`` or ``array.array`` (wrap
     any other buffer in ``memoryview()``), read as in
     :func:`build_status_list_credential`. Raises
@@ -587,6 +610,7 @@ def build_status_list_token(
     *valid_from*), and a *ttl* that is a ``bool``, a ``float`` (``NaN`` included), a
     string, zero, negative or an integer no float holds. Every input is checked before
     anything is signed."""
+    algs = ALLOWED_ALGS | ALLOWED_ALGS_PQ if _check_allow_pq(allow_pq) else ALLOWED_ALGS
     uri = _text(uri, field="status list token uri")
     if issuer is not None:                           # tested with ``is``: "" and 0 are errors
         issuer = _text(issuer, field="status list token issuer")
@@ -607,7 +631,7 @@ def build_status_list_token(
     if ttl is not None:
         payload["ttl"] = ttl
     header = {"typ": STATUS_LIST_JWT_TYP, "alg": signing_key.alg, "kid": signing_key.kid}
-    return sign_compact(header, payload, signing_key=signing_key)
+    return sign_compact(header, payload, signing_key=signing_key, allowed_algs=algs)
 
 
 def verify_status_list_token(
@@ -617,6 +641,7 @@ def verify_status_list_token(
     expected_uri: str | None = None,
     leeway_s: int = 60,
     now: datetime | None = None,
+    allow_pq: bool = False,
 ) -> dict[str, Any]:
     """Verify a status-list token and return its claims.
 
@@ -630,9 +655,18 @@ def verify_status_list_token(
 
     *leeway_s* is a whole number of seconds from 0 to one day (86 400); anything else
     is a :class:`~openvc.status.bitstring.StatusListError`, raised before the token
-    is read."""
+    is read.
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010 D3, default ``False``) adds the ML-DSA
+    algorithms to the allow-list, verifying against an RFC 9964 ``AKP`` public JWK whose
+    ``alg`` member must equal the header ``alg``. Off, an ML-DSA token is an
+    :class:`~openvc.proof.errors.UnsupportedAlgorithm` before any crypto. It must be
+    exactly ``True`` or ``False`` (else ``StatusListError``, before the token is read)."""
     leeway_seconds(leeway_s, error=StatusListError)
-    header, claims = verify_compact(token, public_key_jwk=public_key_jwk)
+    # The widened set is passed only when opted in, so the default call is the one it
+    # always was (verify_compact's own default allow-list).
+    widen = {"allowed_algs": ALLOWED_ALGS | ALLOWED_ALGS_PQ} if _check_allow_pq(allow_pq) else {}
+    header, claims = verify_compact(token, public_key_jwk=public_key_jwk, **widen)
     if header.get("typ") != STATUS_LIST_JWT_TYP:
         raise StatusListError(
             f"unexpected token typ {brief(header.get('typ'))}, want {STATUS_LIST_JWT_TYP!r}")

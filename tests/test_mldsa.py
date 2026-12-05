@@ -3,9 +3,9 @@ tests/test_mldsa.py — EXPERIMENTAL post-quantum ML-DSA (RFC 9964) opt-in (issu
 
 ML-DSA is an explicit opt-in and never a default trust path (ADR-0004): the default
 suites reject ``ML-DSA-*`` at the allow-list, before any crypto. These tests pin that
-opt-in behaviour, the AKP key layer, and the VC-JWT / SD-JWT VC round-trips. There are
-no golden fixtures — RFC 9964 has no stable third-party VC vectors to pin yet (the whole
-reason it ships experimental) — so conformance is by round-trip + negative paths.
+opt-in behaviour, the AKP key layer, and the VC-JWT / SD-JWT VC round-trips (round-trip +
+negative paths). The RFC 9964 Appendix A JOSE/COSE examples are pinned separately in
+``tests/test_pq_rfc9964_vectors.py``; there are no ML-DSA *VC-JWT* vectors to pin.
 
 Skipped unless ML-DSA is usable here (cryptography>=48 built against OpenSSL>=3.5).
 """

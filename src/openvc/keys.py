@@ -394,16 +394,63 @@ class P256KeyAgreementKey:
 # private key (`priv`) and the raw public key (`pub`).
 MLDSA_ALGS: frozenset[str] = frozenset({"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"})
 _MLDSA_SEED_BYTES = 32
+# FIPS 204 Table 2: the encoded public-key size of each parameter set. Any other length is
+# not another spelling of a key of that set, so it is refused before any backend call.
+_MLDSA_PUB_BYTES: dict[str, int] = {"ML-DSA-44": 1312, "ML-DSA-65": 1952, "ML-DSA-87": 2592}
+# The longest base64url text a `pub` of that size can be: the padded length (1752 / 2604 /
+# 3456), since the decoder tolerates `=`. Anything longer is refused before decoding.
+_MLDSA_PUB_B64_MAX: dict[str, int] = {
+    alg: 4 * -(-n // 3) for alg, n in _MLDSA_PUB_BYTES.items()}
+
+
+def _akp_public_bytes(jwk: Any, alg: str) -> bytes:
+    """The raw ``pub`` of an RFC 9964 ``AKP`` **public** JWK used under *alg*, held to the
+    key-binding rules. **EXPERIMENTAL** (ADR-0010 D3).
+
+    Refused, typed :class:`InvalidKey`, before any backend call: a non-object, a ``kty``
+    other than ``AKP``, an ``alg`` member that is missing or names another parameter set
+    (RFC 9964 makes ``alg`` REQUIRED in an AKP key, so an ML-DSA-44 key under an
+    ``ML-DSA-65`` header is a cross-parameter-set confusion, not a key to try), a ``priv``
+    member (a public key must not carry the seed), a ``pub`` that is not a base64url
+    string, and a ``pub`` whose length is not the parameter set's (1312 / 1952 / 2592)."""
+    if not isinstance(jwk, Mapping):
+        raise InvalidKey(f"an {alg} key must be a JWK object, got {type(jwk).__name__}")
+    if jwk.get("kty") != "AKP":
+        raise InvalidKey(f"an {alg} key must have kty 'AKP', got {_shown(jwk.get('kty'))}")
+    key_alg = jwk.get("alg")
+    if key_alg is None:
+        raise InvalidKey("an AKP key must carry its 'alg' member (RFC 9964)")
+    if key_alg != alg:
+        raise InvalidKey(f"AKP key alg {_shown(key_alg)} does not match {alg!r}")
+    if "priv" in jwk:
+        raise InvalidKey("an AKP public key must not carry 'priv' (the private seed)")
+    pub = jwk.get("pub")
+    if not isinstance(pub, str):
+        raise InvalidKey("an AKP key needs a string 'pub' member")
+    want = _MLDSA_PUB_BYTES[alg]
+    if len(pub) > _MLDSA_PUB_B64_MAX[alg]:              # cheap bound before any decoding
+        raise InvalidKey(
+            f"JWK member 'pub' of an {alg} key is {len(pub)} characters, longer than the "
+            f"base64url encoding of {want} bytes")
+    _json.utf8(pub, error=InvalidKey, what="JWK member 'pub'")
+    try:
+        raw = _b64url_decode(pub)
+    except (ValueError, TypeError) as exc:                # binascii.Error is a ValueError
+        raise InvalidKey(f"JWK member 'pub' is not base64url: {exc}") from exc
+    if len(raw) != want:
+        raise InvalidKey(
+            f"JWK member 'pub' of an {alg} key must decode to {want} bytes, got {len(raw)}")
+    return raw
 
 
 def _mldsa_module() -> Any:
     """Import the cryptography ML-DSA backend or raise a typed error. ML-DSA needs
-    ``cryptography>=48`` (the ``[pq]`` extra) built against OpenSSL >= 3.5."""
+    ``cryptography>=50`` (the ``[pq]`` extra) built against OpenSSL >= 3.5."""
     try:
         from cryptography.hazmat.primitives.asymmetric import mldsa
     except ImportError as exc:                        # pragma: no cover - env dependent
         raise InvalidKey(
-            "ML-DSA requires cryptography>=48: pip install 'openvc-core[pq]'") from exc
+            "ML-DSA requires cryptography>=50: pip install 'openvc-core[pq]'") from exc
     return mldsa
 
 
@@ -493,7 +540,29 @@ class MLDSASigningKey:
         alg = jwk.get("alg")
         if not isinstance(alg, str) or alg not in MLDSA_ALGS:
             raise InvalidKey(f"unsupported AKP alg {alg!r}")
-        return cls.from_seed(_b64url_decode(jwk["priv"]), kid, alg=alg)
+        priv = jwk["priv"]
+        if not isinstance(priv, str) or len(priv) > 44:  # 32 bytes: 43 chars (44 padded)
+            raise InvalidKey("AKP 'priv' must be the base64url of a 32-byte seed")
+        try:
+            seed = _b64url_decode(priv)
+        except (ValueError, TypeError) as exc:
+            raise InvalidKey(f"JWK member 'priv' is not base64url: {exc}") from exc
+        key = cls.from_seed(seed, kid, alg=alg)
+        if "pub" in jwk:
+            # RFC 9964 §7.4 (mismatched AKP parameters): a `pub` that is not the key the
+            # seed derives is refused, never silently replaced by the derived one.
+            pub = jwk["pub"]
+            claimed = None
+            if isinstance(pub, str) and len(pub) <= _MLDSA_PUB_B64_MAX[alg]:
+                try:
+                    claimed = _b64url_decode(pub)
+                except (ValueError, TypeError):
+                    claimed = None
+            if claimed != key._sk.public_key().public_bytes_raw():
+                raise InvalidKey(
+                    f"AKP JWK 'pub' does not match the public key its 'priv' seed derives "
+                    f"({alg}; RFC 9964 §7.4)")
+        return key
 
 
 # --------------------------------------------------------------------------- #
@@ -516,6 +585,9 @@ _THUMBPRINT_MEMBERS = {
     "OKP": ("crv", "kty", "x"),
     "RSA": ("e", "kty", "n"),
     "oct": ("k", "kty"),
+    # RFC 9964 §6 (EXPERIMENTAL ML-DSA): an AKP key's parameter set lives in its REQUIRED
+    # `alg`, so `alg` is a thumbprint member here; the seed `priv` is not.
+    "AKP": ("alg", "kty", "pub"),
 }
 
 
@@ -527,6 +599,11 @@ def jwk_thumbprint_bytes(
     The digest covers **only** the members RFC 7638 declares required for the key
     type, serialized with no whitespace and ordered lexicographically by code point.
     A private key and its public half therefore produce the *same* thumbprint.
+
+    Key types: ``EC``, ``OKP``, ``RSA``, ``oct`` and the **EXPERIMENTAL** RFC 9964 ``AKP``
+    (ML-DSA), whose members are ``alg``, ``kty``, ``pub`` (RFC 9964 §6; ``alg`` is a member
+    because it carries the parameter set). To refuse an AKP key that carries ``priv``, or
+    to check its ``pub`` length, thumbprint :func:`canonical_public_jwk`'s output instead.
 
     Fails closed: an unknown ``kty``, a missing required member, a non-string
     member value, or a member holding a lone UTF-16 surrogate (JSON ``"\\ud800"``, which
@@ -660,7 +737,7 @@ def _shown(value: Any) -> str:
 
 
 def canonical_public_jwk(jwk: Mapping[str, Any], *, strict: bool = False) -> dict[str, Any]:
-    """The minimal canonical form of an EC or OKP public JWK.
+    """The minimal canonical form of an EC, OKP or (experimental) AKP public JWK.
 
     Returns a fresh dict holding **only** the RFC 7638 thumbprint members of the key type
     (``kty``/``crv``/``x``/``y`` for EC, ``kty``/``crv``/``x`` for OKP), each binary member
@@ -684,8 +761,13 @@ def canonical_public_jwk(jwk: Mapping[str, Any], *, strict: bool = False) -> dic
     certificate, a key attestation).
 
     Supports the curves the backends decode: EC ``P-256`` / ``P-384`` and OKP
-    ``Ed25519``. Fails closed with :class:`InvalidKey` for anything else (RSA, ``oct``,
-    the AKP ML-DSA shape, an unknown ``crv``), a non-object input, a missing or non-string
+    ``Ed25519``, and (**EXPERIMENTAL**, ADR-0010 D3) the RFC 9964 ``AKP`` ML-DSA key, whose
+    canonical form is ``alg``/``kty``/``pub`` (RFC 9964 §6): ``alg`` must be one of
+    ``ML-DSA-44`` / ``-65`` / ``-87``, ``pub`` must decode to that parameter set's size
+    (1312 / 1952 / 2592 bytes), and a key carrying ``priv`` is refused (a public key must
+    not hold the seed). No ML-DSA backend is needed to canonicalise one.
+    Fails closed with :class:`InvalidKey` for anything else (RSA, ``oct``, an unknown
+    ``crv``), a non-object input, a missing or non-string
     member, a member that is not base64url at all (a lone UTF-16 surrogate included —
     named by code point and index, as :func:`jwk_thumbprint_bytes` does), a member of the
     wrong width (RFC 7518 §6.2.1.2), an EC point that is not on the curve or has a
@@ -700,6 +782,8 @@ def canonical_public_jwk(jwk: Mapping[str, Any], *, strict: bool = False) -> dic
         raise InvalidKey("JWK has no string 'kty'; cannot canonicalize it")
     if kty not in _THUMBPRINT_MEMBERS:
         raise InvalidKey(f"unsupported JWK kty {_shown(kty)} for a canonical public key")
+    if kty == "AKP":
+        return _canonical_akp_jwk(jwk, strict=strict)
     crv = jwk.get("crv")
     if not isinstance(crv, str) or (kty, crv) not in _CANONICAL_WIDTHS:
         raise InvalidKey(
@@ -754,6 +838,22 @@ def canonical_public_jwk(jwk: Mapping[str, Any], *, strict: bool = False) -> dic
     return canonical
 
 
+def _canonical_akp_jwk(jwk: Mapping[str, Any], *, strict: bool) -> dict[str, Any]:
+    """:func:`canonical_public_jwk` for an RFC 9964 ``AKP`` (ML-DSA) key. EXPERIMENTAL."""
+    alg = jwk.get("alg")
+    if not isinstance(alg, str) or alg not in MLDSA_ALGS:
+        raise InvalidKey(
+            f"no canonical public form for kty='AKP' alg={_shown(alg)}: "
+            f"{', '.join(sorted(MLDSA_ALGS))} only (RFC 9964)")
+    raw = _akp_public_bytes(jwk, alg)                 # no priv, base64url, the set's length
+    canonical: dict[str, Any] = {"alg": alg, "kty": "AKP", "pub": _b64url_encode(raw)}
+    if strict and jwk["pub"] != canonical["pub"]:
+        raise NonCanonicalKey(
+            "JWK member(s) ['pub'] are not canonical base64url (RFC 7515 §2: the "
+            "URL-safe alphabet, no padding, zero trailing bits)")
+    return canonical
+
+
 # --------------------------------------------------------------------------- #
 # Dependency-light verification (for did:key self-contained verify + tests)
 # --------------------------------------------------------------------------- #
@@ -771,6 +871,12 @@ def verify_signature(
     checked, never answered with
     ``False`` (see :func:`check_ed25519_point`). A wrong-length ``x`` stays the "malformed
     public key" :class:`InvalidKey`.
+
+    **EXPERIMENTAL** ML-DSA (``ML-DSA-44`` / ``-65`` / ``-87``, RFC 9964, pure ML-DSA with
+    an empty context): the key must be an ``AKP`` public JWK whose REQUIRED ``alg`` member
+    equals *alg*, that carries no ``priv``, and whose ``pub`` decodes to the parameter
+    set's size; anything else is an :class:`InvalidKey` before any signature is checked.
+    This function does no allow-listing: a caller gates ML-DSA behind its own opt-in.
     """
     try:
         if alg in ED25519_ALG_NAMES:                       # "EdDSA" or RFC 9864 "Ed25519"
@@ -808,8 +914,11 @@ def verify_signature(
             pub.verify(der, signing_input, ec.ECDSA(hashes.SHA384()))
             return True
         if alg in MLDSA_ALGS:                              # experimental PQ (RFC 9964)
-            _, pub_cls = _mldsa_classes(alg)               # typed InvalidKey if cryptography<48
-            pub_cls.from_public_bytes(_b64url_decode(public_jwk["pub"])).verify(
+            # The key is bound to the header alg first (kty AKP, its REQUIRED alg member
+            # equal to *alg*, no priv, the parameter set's pub length), all typed.
+            raw_pub = _akp_public_bytes(public_jwk, alg)
+            _, pub_cls = _mldsa_classes(alg)               # typed InvalidKey if unavailable
+            pub_cls.from_public_bytes(raw_pub).verify(
                 signature, signing_input)                  # raises InvalidSignature on failure
             return True
         raise InvalidKey(f"unsupported alg {alg!r}")

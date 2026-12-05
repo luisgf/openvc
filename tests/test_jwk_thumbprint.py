@@ -183,7 +183,7 @@ def test_missing_or_non_string_kty_is_rejected(jwk):
         jwk_thumbprint(jwk)
 
 
-@pytest.mark.parametrize("kty", ["", "ec", "EC2", "unknown", "AKP"])
+@pytest.mark.parametrize("kty", ["", "ec", "EC2", "unknown"])  # AKP: supported (RFC 9964 §6)
 def test_unsupported_kty_is_rejected(kty):
     with pytest.raises(InvalidKey, match="unsupported JWK kty"):
         jwk_thumbprint({"kty": kty, "crv": "P-256", "x": "AAAA", "y": "BBBB"})

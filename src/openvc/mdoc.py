@@ -22,6 +22,17 @@ one received document. It is dependency-free (hand-rolled CBOR + COSE, reusing
 :mod:`openvc.keys` for the signature and :mod:`openvc.x5c` for the chain), fails closed on
 every check, and ships **experimental** until interop-tested against the EUDI reference
 wallet (ADR-0005 D7).
+
+**EXPERIMENTAL post-quantum opt-in (ADR-0010 D4/D5).** Both entry points take
+``allow_pq`` (default ``False``, exactly a ``bool``). With ``allow_pq=True`` the
+``IssuerAuth`` may be signed with pure ML-DSA (COSE ``-48`` / ``-49`` / ``-50``) by an
+ML-DSA document-signer certificate (RFC 9881) under an ML-DSA (or classical) IACA, and the
+MSO ``deviceKey`` may be an ``AKP`` COSE_Key (``kty`` 7) whose ``DeviceSignature`` is
+ML-DSA. Without it every one of those is refused before any crypto: an ML-DSA
+``IssuerAuth`` alg with :class:`MdocUnsupportedAlgorithm` before the chain is looked at,
+and an ML-DSA certificate anywhere in the ``x5chain`` (leaf key, or a signature by an
+ML-DSA intermediate / IACA) with :class:`MdocTrustError` before path validation; an ML-DSA
+IACA is not used as an anchor. The default EUDI / ISO profile (ES256) is unchanged.
 """
 from __future__ import annotations
 
@@ -41,6 +52,7 @@ __all__ = [
     "MdocMalformed",
     "MdocTrustError",
     "MdocSignatureInvalid",
+    "MdocUnsupportedAlgorithm",
     "MdocDigestMismatch",
     "MdocValidityError",
     "MdocDocTypeMismatch",
@@ -94,6 +106,13 @@ class MdocTrustError(MdocError):
 
 class MdocSignatureInvalid(MdocError):
     """The IssuerAuth (MSO) signature does not verify."""
+
+
+class MdocUnsupportedAlgorithm(MdocSignatureInvalid):
+    """The IssuerAuth ``alg`` is not on this verifier's allow-list (e.g. ML-DSA without
+    ``allow_pq=True``, or RSA), so **no signature was checked**. A subclass of
+    :class:`MdocSignatureInvalid` (the IssuerAuth is not accepted either way), so existing
+    ``except MdocSignatureInvalid`` / ``except MdocError`` handlers still catch it."""
 
 
 class MdocDigestMismatch(MdocError):
@@ -180,6 +199,7 @@ def verify_device_response(
     leeway_s: int = DEFAULT_LEEWAY_S,
     expected_doc_type: str | None = None,
     device_mac_key: bytes | None = None,
+    allow_pq: bool = False,
 ) -> list[VerifiedMdoc]:
     """Verify a received ``DeviceResponse`` (CBOR bytes) end to end — issuer data
     authentication **and** device authentication — and return one
@@ -199,15 +219,21 @@ def verify_device_response(
     check; a single document failing rejects the whole response. *leeway_s* is a whole
     number of seconds from 0 to one day (86 400); anything else is a :class:`MdocError`
     before the response is read.
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010; exactly ``True`` or ``False``, else
+    :class:`MdocError` up front) accepts ML-DSA in the ``IssuerAuth`` (DS certificate and
+    COSE_Sign1) and in ``DeviceAuth`` (an ``AKP`` ``deviceKey`` and its DeviceSignature).
     """
     leeway_seconds(leeway_s, error=MdocError)
+    _require_flag(allow_pq)
     documents = _parse_response(device_response)
     results = []
     for document in documents:
         parts = _verify_issuer_signed(
             document, trust_anchors=trust_anchors, now=now, leeway_s=leeway_s,
-            expected_doc_type=expected_doc_type)
-        _verify_device_auth(document, parts, session_transcript, device_mac_key)
+            expected_doc_type=expected_doc_type, allow_pq=allow_pq)
+        _verify_device_auth(document, parts, session_transcript, device_mac_key,
+                            allow_pq=allow_pq)
         results.append(VerifiedMdoc(
             doc_type=parts.doc_type, namespaces=parts.namespaces, device_signed=True,
             issuer_key=parts.issuer_key, validity=parts.validity,
@@ -222,6 +248,7 @@ def verify_issuer_signed(
     now: datetime | None = None,
     leeway_s: int = DEFAULT_LEEWAY_S,
     expected_doc_type: str | None = None,
+    allow_pq: bool = False,
 ) -> VerifiedMdoc:
     """Verify **issuer data authentication only** for a single decoded mdoc *document*
     (the ``IssuerAuth`` seal over the MSO, the ``x5chain`` to an IACA anchor, the MSO
@@ -231,17 +258,24 @@ def verify_issuer_signed(
     This does **not** check device authentication (holder binding) — the returned
     :class:`VerifiedMdoc` has ``device_signed=False``. Use it to verify the issuer seal of
     an mdoc at rest; for a presented mdoc use :func:`verify_device_response`, which also
-    binds the holder to the session. *leeway_s* is checked as in
-    :func:`verify_device_response`.
+    binds the holder to the session. *leeway_s* and *allow_pq* (**EXPERIMENTAL** ML-DSA
+    issuer seal) are checked as in :func:`verify_device_response`.
     """
     leeway_seconds(leeway_s, error=MdocError)
+    _require_flag(allow_pq)
     parts = _verify_issuer_signed(
         document, trust_anchors=trust_anchors, now=now, leeway_s=leeway_s,
-        expected_doc_type=expected_doc_type)
+        expected_doc_type=expected_doc_type, allow_pq=allow_pq)
     return VerifiedMdoc(
         doc_type=parts.doc_type, namespaces=parts.namespaces, device_signed=False,
         issuer_key=parts.issuer_key, validity=parts.validity,
         ds_subject=parts.ds_subject, anchor_subject=parts.anchor_subject)
+
+
+def _require_flag(allow_pq: Any) -> None:
+    # ADR-0010 D1: the PQ opt-in is exactly True or False (a "false" string is refused).
+    if type(allow_pq) is not bool:
+        raise MdocError(f"allow_pq must be True or False, got {type(allow_pq).__name__}")
 
 
 # --------------------------------------------------------------------------- #
@@ -274,7 +308,7 @@ def _parse_response(device_response: bytes) -> list[Any]:
 
 def _verify_issuer_signed(
     document: Any, *, trust_anchors: Sequence[Any], now: datetime | None,
-    leeway_s: int, expected_doc_type: str | None,
+    leeway_s: int, expected_doc_type: str | None, allow_pq: bool = False,
 ) -> _IssuerParts:
     if not isinstance(document, dict):
         raise MdocMalformed("each document must be a CBOR map")
@@ -295,8 +329,14 @@ def _verify_issuer_signed(
     except cose.CoseError as exc:
         raise MdocMalformed(f"issuerAuth: {exc}") from exc
     instant, leeway = utc_window(now, leeway_s, error=MdocError)   # a bad pin is typed
+    if not allow_pq and _protected_alg(issuer_auth) in cose.COSE_ALG_TO_JOSE_PQ:
+        # an opted-out verifier refuses ML-DSA before any crypto, chain validation included
+        raise MdocUnsupportedAlgorithm(
+            f"IssuerAuth alg {issuer_auth.protected_header.get(1)} is ML-DSA (experimental); "
+            f"it needs allow_pq=True")
     try:
-        signer = resolve_mdoc_signer(chain, trust_anchors=trust_anchors, now=instant)
+        signer = resolve_mdoc_signer(chain, trust_anchors=trust_anchors, now=instant,
+                                     allow_pq=allow_pq)
     except X5cError as exc:
         raise MdocTrustError(f"document-signer chain is not trusted under an IACA anchor: "
                              f"{exc}") from exc
@@ -304,7 +344,9 @@ def _verify_issuer_signed(
     if issuer_auth.payload is None:
         raise MdocMalformed("IssuerAuth has a detached payload (no MSO)")
     try:
-        ok = cose.verify_sign1(issuer_auth, public_jwk=issuer_key)
+        ok = cose.verify_sign1(issuer_auth, public_jwk=issuer_key, allow_pq=allow_pq)
+    except cose.CoseUnsupportedAlgorithm as exc:
+        raise MdocUnsupportedAlgorithm(f"IssuerAuth signature was not checked: {exc}") from exc
     except cose.CoseError as exc:
         raise MdocSignatureInvalid(f"IssuerAuth signature could not be checked: {exc}") from exc
     if not ok:
@@ -328,6 +370,13 @@ def _verify_issuer_signed(
     namespaces = _verify_value_digests(issuer_signed, mso, hasher)
     return _IssuerParts(doc_type, namespaces, issuer_key, validity, mso,
                         signer.ds_subject, signer.anchor_subject)
+
+
+def _protected_alg(sign1: cose.CoseSign1) -> int | None:
+    try:
+        return sign1.alg
+    except cose.CoseError:
+        return None                                   # verify_sign1 reports it in order
 
 
 def _decode_mso(payload: bytes) -> dict[Any, Any]:
@@ -490,7 +539,7 @@ def _parse_full_date(text: Any) -> datetime:
 
 def _verify_device_auth(
     document: dict[Any, Any], parts: _IssuerParts,
-    session_transcript: bytes, device_mac_key: bytes | None,
+    session_transcript: bytes, device_mac_key: bytes | None, *, allow_pq: bool = False,
 ) -> None:
     device_signed = document.get(_DOC_DEVICE_SIGNED)
     if not isinstance(device_signed, dict):
@@ -520,7 +569,7 @@ def _verify_device_auth(
     if not isinstance(device_info, dict):
         raise MdocMalformed("MSO has no deviceKeyInfo")
     try:
-        device_key = cose.cose_key_to_jwk(device_info.get(_DKI_DEVICE_KEY))
+        device_key = cose.cose_key_to_jwk(device_info.get(_DKI_DEVICE_KEY), allow_pq=allow_pq)
     except cose.CoseError as exc:
         raise MdocMalformed(f"MSO deviceKey: {exc}") from exc
 
@@ -529,7 +578,8 @@ def _verify_device_auth(
     if signature is not None:
         try:
             sign1 = cose.parse_sign1(signature)
-            ok = cose.verify_sign1(sign1, public_jwk=device_key, detached_payload=detached)
+            ok = cose.verify_sign1(sign1, public_jwk=device_key, detached_payload=detached,
+                                   allow_pq=allow_pq)
         except cose.CoseError as exc:
             raise MdocDeviceAuthError(f"DeviceSignature could not be checked: {exc}") from exc
         if not ok:

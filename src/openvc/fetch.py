@@ -442,19 +442,20 @@ def https_bytes_fetch(
     return _https_fetch_guarded(url, timeout_s=timeout_s, max_bytes=max_bytes)
 
 
-def default_did_web_resolver() -> DidWebResolver:
+def default_did_web_resolver(*, allow_pq: bool = False) -> DidWebResolver:
     """A :class:`~openvc.did.did_web.DidWebResolver` wired to the SSRF-guarded
     fetch — the batteries-included way to resolve did:web offline of any HTTP
-    client dependency."""
-    return DidWebResolver(https_json_fetch)
+    client dependency. *allow_pq* (**EXPERIMENTAL**) is the resolver's own."""
+    return DidWebResolver(https_json_fetch, allow_pq=allow_pq)
 
 
-def default_did_webvh_resolver() -> "DidWebvhResolver":
+def default_did_webvh_resolver(*, allow_pq: bool = False) -> "DidWebvhResolver":
     """A :class:`~openvc.did.did_webvh.DidWebvhResolver` wired to the SSRF-guarded
     **text** fetch (``did.jsonl`` is JSON Lines, not one JSON object) — the
-    batteries-included did:webvh resolver."""
+    batteries-included did:webvh resolver. *allow_pq* (**EXPERIMENTAL**) is the
+    resolver's own."""
     from .did.did_webvh import DidWebvhResolver
-    return DidWebvhResolver(https_text_fetch)
+    return DidWebvhResolver(https_text_fetch, allow_pq=allow_pq)
 
 
 # --------------------------------------------------------------------------- #
@@ -490,18 +491,18 @@ async def https_bytes_fetch_async(
     return await asyncio.to_thread(https_bytes_fetch, url, timeout_s=timeout_s, max_bytes=max_bytes)
 
 
-def default_async_did_web_resolver() -> AsyncDidWebResolver:
+def default_async_did_web_resolver(*, allow_pq: bool = False) -> AsyncDidWebResolver:
     """An :class:`~openvc.did.did_web.AsyncDidWebResolver` wired to the SSRF-guarded
     async fetch — the async counterpart of :func:`default_did_web_resolver`."""
-    return AsyncDidWebResolver(https_json_fetch_async)
+    return AsyncDidWebResolver(https_json_fetch_async, allow_pq=allow_pq)
 
 
-def default_async_did_webvh_resolver() -> "AsyncDidWebvhResolver":
+def default_async_did_webvh_resolver(*, allow_pq: bool = False) -> "AsyncDidWebvhResolver":
     """The async counterpart of :func:`default_did_webvh_resolver` — an
     :class:`~openvc.did.did_webvh.AsyncDidWebvhResolver` on the SSRF-guarded async
     text fetch."""
     from .did.did_webvh import AsyncDidWebvhResolver
-    return AsyncDidWebvhResolver(https_text_fetch_async)
+    return AsyncDidWebvhResolver(https_text_fetch_async, allow_pq=allow_pq)
 
 
 __all__ = [

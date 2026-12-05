@@ -881,7 +881,13 @@ def verify_credential_request_proofs(
     error. *expected_client_id*, when given, pins the proof's ``iss``.
     *require_key_attestation* refuses a missing ``key_attestation`` header before
     crypto and before the nonce is spent; default ``False``. *now* pins the
-    instant for deterministic tests. *leeway_s* is the clock-skew tolerance, a whole number
+    instant for deterministic tests. *allowed_algs* defaults to the JOSE
+    ``{ES256, ES384, EdDSA, Ed25519}`` set; widening it with
+    :data:`~openvc.proof.vc_jwt.ALLOWED_ALGS_PQ` (**EXPERIMENTAL**, ADR-0010 D3) accepts an
+    ML-DSA proof whose key is an RFC 9964 ``AKP`` JWK carrying that same ``alg``; its
+    ``public_jwk`` and ``thumbprint`` are the ``alg``/``kty``/``pub`` canonical form (RFC
+    9964 §6), and a header ``jwk`` carrying ``priv`` is refused. *leeway_s* is the
+    clock-skew tolerance, a whole number
     of seconds from 0 to one day (86 400); anything else is a
     :class:`CredentialRequestMalformed`, raised before the request is read.
 
@@ -1235,6 +1241,11 @@ def _attested_thumbprint(key: Mapping[str, Any]) -> str:
     # lookup would be a bare TypeError over bytes the wallet chose. Such a key falls
     # through to RFC 7638, which refuses it typed.
     if isinstance(kty, str) and isinstance(crv, str) and (kty, crv) in _BINDABLE_KEY_SHAPES:
+        return _canonical_key(key, "an attested key")[1]
+    alg = key.get("alg")
+    if kty == "AKP" and isinstance(alg, str) and alg in MLDSA_ALGS:   # str first, as above
+        # EXPERIMENTAL ML-DSA (RFC 9964): bindable when the caller widened allowed_algs, so
+        # it is compared in canonical form (alg/kty/pub, RFC 9964 §6) like the curves above.
         return _canonical_key(key, "an attested key")[1]
     try:
         return jwk_thumbprint(key)

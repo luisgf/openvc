@@ -33,7 +33,7 @@ from typing import Any, Awaitable, Callable
 
 from ..jwt_vc_issuer import _DOT_SEGMENTS  # the spellings a WHATWG parser resolves away
 from ..proof._verify_common import safe_repr
-from .base import DidDocument, DidResolutionError, parse_did_document
+from .base import DidDocument, DidError, DidResolutionError, parse_did_document
 
 Fetch = Callable[[str], dict[str, Any]]
 # The async counterpart: an https URL -> an awaitable of its parsed JSON object.
@@ -177,9 +177,10 @@ def _did_web_url(did: str) -> str:
     return f"https://{host}/.well-known/did.json"
 
 
-def _validated_document(raw: dict[str, Any], did: str) -> DidDocument:
+def _validated_document(raw: dict[str, Any], did: str, allow_pq: bool = False) -> DidDocument:
     """Parse *raw* and apply the did:web id integrity check (shared sync/async)."""
-    doc = parse_did_document(raw)
+    # the default call is the one it always was (no keyword)
+    doc = parse_did_document(raw, allow_pq=True) if allow_pq else parse_did_document(raw)
     if doc.id != did:                               # bind the document to the requested DID —
         # a missing/empty id fails too (did:webvh is strict here; don't be laxer). The fetched
         # id is wire data and the DID may be a caller's str subclass: both go through safe_repr.
@@ -189,14 +190,23 @@ def _validated_document(raw: dict[str, Any], did: str) -> DidDocument:
 
 
 class DidWebResolver:
-    def __init__(self, fetch: Fetch) -> None:
+    """Resolve a ``did:web`` DID through an injected JSON *fetch* (pass
+    :func:`openvc.fetch.https_json_fetch`, or use :func:`openvc.fetch.default_did_web_resolver`).
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010, default ``False``; exactly ``True`` or ``False``)
+    also decodes an ML-DSA ``publicKeyMultibase`` (DRAFT multicodec) to an ``AKP`` JWK; without
+    it such a method is skipped. The pipeline never flips it on a resolver you built."""
+    def __init__(self, fetch: Fetch, *, allow_pq: bool = False) -> None:
         self._fetch = fetch
+        if type(allow_pq) is not bool:
+            raise DidError(f"allow_pq must be True or False, got {type(allow_pq).__name__}")
+        self._allow_pq = allow_pq
 
     def supports(self, did: str) -> bool:
         return did.startswith("did:web:")
 
     def resolve(self, did: str) -> DidDocument:
-        return _validated_document(self._fetch(_did_web_url(did)), did)
+        return _validated_document(self._fetch(_did_web_url(did)), did, self._allow_pq)
 
     _did_to_url = staticmethod(_did_web_url)            # back-compat alias
 
@@ -204,15 +214,19 @@ class DidWebResolver:
 class AsyncDidWebResolver:
     """The async counterpart of :class:`DidWebResolver`: same URL mapping and id
     integrity check, but awaits an injected async fetch (pass
-    :func:`openvc.fetch.https_json_fetch_async` for the SSRF-guarded one)."""
-    def __init__(self, fetch: AsyncFetch) -> None:
+    :func:`openvc.fetch.https_json_fetch_async` for the SSRF-guarded one). *allow_pq* is
+    as on :class:`DidWebResolver`."""
+    def __init__(self, fetch: AsyncFetch, *, allow_pq: bool = False) -> None:
         self._fetch = fetch
+        if type(allow_pq) is not bool:
+            raise DidError(f"allow_pq must be True or False, got {type(allow_pq).__name__}")
+        self._allow_pq = allow_pq
 
     def supports(self, did: str) -> bool:
         return did.startswith("did:web:")
 
     async def resolve(self, did: str) -> DidDocument:
-        return _validated_document(await self._fetch(_did_web_url(did)), did)
+        return _validated_document(await self._fetch(_did_web_url(did)), did, self._allow_pq)
 
 
 __all__ = [

@@ -64,10 +64,7 @@ from .status import (
     parse_token_status_ref,
 )
 from .verify import (
-    FORMAT_DI_ECDSA_JCS,
-    FORMAT_DI_ECDSA_RDFC,
-    FORMAT_DI_ECDSA_SD,
-    FORMAT_DI_EDDSA_JCS,
+    _JCS_DI_FORMATS,
     FORMAT_ENVELOPED,
     FORMAT_SD_JWT_VC,
     FORMAT_VC_JWT,
@@ -84,6 +81,7 @@ from .verify import (
     _check_di_types,
     _check_sd_jwt_types,
     _check_types,
+    _di_suite,
     _enforce_status_issuer,
     _fail_closed,
     _reject_deep_credential,
@@ -97,18 +95,19 @@ from .verify import (
 # Default async resolver
 # --------------------------------------------------------------------------- #
 
-def default_async_resolver() -> AsyncDidResolverRegistry:
+def default_async_resolver(*, allow_pq: bool = False) -> AsyncDidResolverRegistry:
     """The async counterpart of :func:`openvc.verify.default_resolver`: the offline
     ``did:key`` / ``did:jwk`` resolvers (adapted via :func:`as_async_resolver`) plus
-    the SSRF-guarded async ``did:web`` and ``did:webvh`` resolvers."""
+    the SSRF-guarded async ``did:web`` and ``did:webvh`` resolvers. *allow_pq*
+    (**EXPERIMENTAL**) is handed to the ``did:key`` / ``did:web`` / ``did:webvh`` ones."""
     from .did.did_jwk import DidJwkResolver
     from .did.did_key import DidKeyResolver
     from .fetch import default_async_did_web_resolver, default_async_did_webvh_resolver
     return AsyncDidResolverRegistry([
-        as_async_resolver(DidKeyResolver()),
+        as_async_resolver(DidKeyResolver(allow_pq=allow_pq)),
         as_async_resolver(DidJwkResolver()),
-        default_async_did_web_resolver(),
-        default_async_did_webvh_resolver(),
+        default_async_did_web_resolver(allow_pq=allow_pq),
+        default_async_did_webvh_resolver(allow_pq=allow_pq),
     ])
 
 
@@ -135,10 +134,11 @@ async def verify_credential_async(
     and the status/schema/issuer fetches return awaitables. Same formats, same policy,
     same fail-closed behaviour and same :class:`VerificationResult`."""
     policy = policy or VerificationPolicy()
-    resolver = resolver if resolver is not None else default_async_resolver()
+    resolver = (resolver if resolver is not None
+                else default_async_resolver(allow_pq=policy.allow_pq))
 
     _reject_deep_credential(credential)
-    fmt = detect_format(credential)
+    fmt = detect_format(credential, allow_pq=policy.allow_pq)
     logger.debug("verify_async: format=%s", fmt)
     with span("openvc.verify_credential_async", format=fmt):
         try:
@@ -213,7 +213,8 @@ async def verify_many_async(
     :func:`openvc.verify.verify_many`, this does not de-duplicate shared resolutions
     across credentials (that cache is not concurrency-safe — ADR-0002 D4); overlapping
     the I/O is the win here."""
-    resolver = resolver if resolver is not None else default_async_resolver()
+    if resolver is None:
+        resolver = default_async_resolver(allow_pq=(policy or VerificationPolicy()).allow_pq)
 
     async def _one(index: int, credential: Any) -> BatchResult:
         try:
@@ -245,12 +246,12 @@ async def _verify_vc_jwt_async(
 ) -> VerificationResult:
     from .proof.vc_jwt import VcJwtProofSuite
 
-    suite = VcJwtProofSuite(leeway_s=policy.leeway_s)
+    suite = VcJwtProofSuite(leeway_s=policy.leeway_s, allow_pq=policy.allow_pq)
     iss, kid = suite.peek_issuer(token)
     jwk = await _resolve_jose_key_with_x5c_async(
         token, iss, kid, sd_jwt=False, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
-        x5c_trust_anchors=x5c_trust_anchors, now=policy.now)
+        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
     verified = suite.verify(
         token, public_key_jwk=jwk, audience=policy.audience,
         check_temporal=policy.require_not_expired)
@@ -274,12 +275,12 @@ async def _verify_sd_jwt_async(
 ) -> VerificationResult:
     from .proof.sd_jwt import SdJwtVcProofSuite
 
-    suite = SdJwtVcProofSuite(leeway_s=policy.leeway_s)
+    suite = SdJwtVcProofSuite(leeway_s=policy.leeway_s, allow_pq=policy.allow_pq)
     iss, kid = suite.peek_issuer(sd_jwt)
     jwk = await _resolve_jose_key_with_x5c_async(
         sd_jwt, iss, kid, sd_jwt=True, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
-        x5c_trust_anchors=x5c_trust_anchors, now=policy.now)
+        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
     verified = suite.verify(
         sd_jwt, public_key_jwk=jwk, audience=policy.audience, nonce=policy.nonce,
         require_key_binding=policy.require_key_binding, expected_vct=policy.expected_vct,
@@ -303,27 +304,13 @@ async def _verify_data_integrity_async(
     resolve_status_list: Any, resolve_status_list_token: Any,
     resolve_credential_schema: Any, extra_contexts: Any, verify_inner: Any,
 ) -> VerificationResult:
-    if fmt == FORMAT_DI_ECDSA_SD:
-        from .proof.ecdsa_sd import EcdsaSdProofSuite
-        suite: Any = EcdsaSdProofSuite(leeway_s=policy.leeway_s)
-    elif fmt == FORMAT_DI_EDDSA_JCS:
-        from .proof.di_jcs import EddsaJcsProofSuite
-        suite = EddsaJcsProofSuite(leeway_s=policy.leeway_s)
-    elif fmt == FORMAT_DI_ECDSA_JCS:
-        from .proof.di_jcs import EcdsaJcsProofSuite
-        suite = EcdsaJcsProofSuite(leeway_s=policy.leeway_s)
-    elif fmt == FORMAT_DI_ECDSA_RDFC:
-        from .proof.di_ecdsa_rdfc import EcdsaRdfcProofSuite
-        suite = EcdsaRdfcProofSuite(leeway_s=policy.leeway_s)
-    else:
-        from .proof.data_integrity import DataIntegrityProofSuite
-        suite = DataIntegrityProofSuite(leeway_s=policy.leeway_s)
+    suite = _di_suite(fmt, policy)
 
     # Resolve the proof's verificationMethod DID up front (async); the suite then
     # verifies synchronously against a one-shot in-memory resolver — no I/O inside.
     sync_resolver = await _preresolved_di_resolver(doc, resolver)
     with verification_budget():            # the suite and the types check share one budget
-        if fmt in (FORMAT_DI_EDDSA_JCS, FORMAT_DI_ECDSA_JCS):
+        if fmt in _JCS_DI_FORMATS:
             verified = suite.verify(
                 doc, resolver=sync_resolver, expected_proof_purpose=policy.proof_purpose,
                 now=policy.now, check_temporal=policy.require_not_expired)
@@ -349,7 +336,7 @@ async def _verify_data_integrity_async(
 
 async def _resolve_jose_key_with_x5c_async(
     token: str, iss: str, kid: str | None, *, sd_jwt: bool, resolver: Any,
-    jwt_vc_issuer_fetch: Any, x5c_trust_anchors: Any, now: Any,
+    jwt_vc_issuer_fetch: Any, x5c_trust_anchors: Any, now: Any, allow_pq: bool = False,
 ) -> dict[str, Any]:
     """Async counterpart of ``_resolve_jose_key_with_x5c``. The x5c branch is pure
     CPU (chain validation, no I/O) and runs inline; the issuer/DID branch awaits."""
@@ -361,7 +348,8 @@ async def _resolve_jose_key_with_x5c_async(
         if x5c:
             from .x5c import X5cError, resolve_x5c_key
             try:
-                return resolve_x5c_key(x5c, iss, trust_anchors=x5c_trust_anchors, now=now)
+                return resolve_x5c_key(x5c, iss, trust_anchors=x5c_trust_anchors, now=now,
+                                       allow_pq=allow_pq)
             except X5cError as exc:
                 raise KeyResolutionFailed(
                     f"x5c key resolution failed for issuer {safe_repr(iss)}: {exc}") from exc

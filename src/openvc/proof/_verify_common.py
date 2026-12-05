@@ -269,7 +269,8 @@ def check_validity_window(
 
 
 def prepare_di_proof(
-    secured: dict[str, Any], *, proof_type: str, cryptosuite: str,
+    secured: dict[str, Any], *, proof_type: str, cryptosuite: str | frozenset[str],
+    multibase: str = "z",
 ) -> tuple[dict[str, Any], dict[str, Any], bytes]:
     """Shared preamble for the whole-document Data Integrity suites (``eddsa-rdfc-2022``,
     ``ecdsa-rdfc-2019``, and the JCS suites): validate the proof object — a ``proof`` map of
@@ -279,7 +280,11 @@ def prepare_di_proof(
     grafted on (what the suites hash). The suites differ only in the canonicalization and the
     key algebra, not this block; single-sourcing it keeps the fail-closed guards (notably the
     string-``proofValue`` check) from drifting between them, byte-for-byte identical to before
-    (the golden fixtures pin it)."""
+    (the golden fixtures pin it).
+
+    *cryptosuite* may be a set (a suite that serves several, e.g. ``mldsa44-jcs-2024`` and
+    ``mldsa65-jcs-2024``); *multibase* is the one proofValue header the suite reads — ``z``
+    (base58btc, the classical suites) or ``u`` (base64url-no-pad, the PQ suites)."""
     if _json.nesting_exceeds(secured):            # a dict handed over already parsed
         raise ProofMalformed(f"credential is nested deeper than {_json.MAX_DEPTH} levels")
     proof = secured.get("proof")
@@ -287,14 +292,16 @@ def prepare_di_proof(
         raise ProofMalformed("credential has no proof object")
     if proof.get("type") != proof_type:
         raise ProofMalformed(f"unexpected proof type {safe_repr(proof.get('type'))}")
-    if proof.get("cryptosuite") != cryptosuite:
+    declared = proof.get("cryptosuite")
+    allowed = cryptosuite if isinstance(cryptosuite, frozenset) else frozenset({cryptosuite})
+    if not isinstance(declared, str) or declared not in allowed:   # a JSON array is unhashable
         raise UnsupportedCryptosuite(
             f"unsupported cryptosuite {safe_repr(proof.get('cryptosuite'))}")
     proof_value = proof.get("proofValue")
     if not isinstance(proof_value, str):
         raise ProofMalformed("proof has no proofValue")
     try:
-        signature = decode_multibase(proof_value)
+        signature = decode_multibase(proof_value, base=multibase)
     except Exception as exc:
         raise ProofMalformed(f"invalid proofValue: {exc}") from exc
     proof_config = {k: v for k, v in proof.items() if k != "proofValue"}
@@ -704,9 +711,13 @@ def resolve_verification_key(
     *,
     proof_purpose: str | None,
     resolver: Any = None,
+    allow_pq: bool = False,
 ) -> dict[str, Any]:
     """Resolve the public JWK for *verification_method*, enforcing the DID
     verification-relationship binding for *proof_purpose*.
+
+    *allow_pq* (EXPERIMENTAL) is handed to the offline ``did:key`` fallback, so that only
+    a suite that opted in can resolve a DRAFT ML-DSA ``did:key`` to an ``AKP`` key.
 
     Uses *resolver* (a ``DidResolver`` or ``DidResolverRegistry``) when it handles
     the DID, otherwise falls back to offline ``did:key``. The method is selected by
@@ -760,7 +771,7 @@ def resolve_verification_key(
                     f"(pass a resolver, or an injected public_key_jwk)")
             from ..did.did_key import DidKeyResolver
             try:
-                doc = DidKeyResolver().resolve(did)
+                doc = DidKeyResolver(allow_pq=allow_pq).resolve(did)
             except DidResolutionError as exc:
                 # the registry path above types the same failure; a malformed did:key
                 # must not escape as a bare DidError that is no ProofError either
@@ -826,6 +837,73 @@ def match_alg(jwk: dict[str, Any], allowed_algs: frozenset[str], *, cryptosuite:
         f"{cryptosuite} does not accept a kty={safe_repr(kty)} crv={safe_repr(crv)} key")
 
 
+# XSD 1.1 Part 2 §3.3.7 dateTime lexical space (dateTimeLexicalRep), ASCII digits only:
+# '-'? yyyy+ '-' mm '-' dd 'T' hh ':' mm ':' ss ('.' s+)? (Z | (+|-)hh:mm)?
+# A year of more than four digits has no leading zero; 24:00:00 is the end-of-day form;
+# the offset is bounded to +/-14:00.
+_XSD_DATETIME = re.compile(
+    r"-?(?P<year>[1-9][0-9]{3,}|0[0-9]{3})-(?P<month>0[1-9]|1[0-2])-"
+    r"(?P<day>0[1-9]|[12][0-9]|3[01])"
+    r"T(?:(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?|24:00:00(?:\.0+)?)"
+    r"(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))?",
+    re.ASCII)
+_DAYS_IN_MONTH = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
+def is_xsd_datetime(value: Any) -> bool:
+    """True iff *value* is a string in the XSD 1.1 ``dateTime`` lexical space **and**
+    names a real calendar day (no 2026-02-30). Strict on purpose: no date-only form, no
+    space separator, no basic (``20261201T000000Z``) form, no ``+0000`` offset, no
+    surrounding whitespace, no empty string — all of which ``datetime.fromisoformat``
+    accepts. The year is signed and proleptic Gregorian (XSD 1.1: year 0000 is 1 BCE,
+    a leap year)."""
+    if not isinstance(value, str):
+        return False
+    m = _XSD_DATETIME.fullmatch(value)
+    if m is None:
+        return False
+    year, month, day = int(m["year"]), int(m["month"]), int(m["day"])
+    if value.startswith("-"):
+        year = -year
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    return day <= _DAYS_IN_MONTH[month - 1] + (1 if month == 2 and leap else 0)
+
+
+def check_proof_created(proof: dict[str, Any]) -> None:
+    """A present ``created`` (and ``expires``) must be a valid XSD 1.1 dateTime (W3C
+    Quantum-Resistant Cryptosuites §3.1.2, INVALID_PROOF_DATETIME), else
+    :class:`MalformedTimestamp`. An absent one is fine (VC-DI makes both optional), but an
+    empty or blank string is *present* and refused. Run before any crypto.
+
+    Stricter than :func:`_bound` (which the classical suites keep): see
+    :func:`is_xsd_datetime`. Used by the post-quantum suites only."""
+    for key in ("created", "expires"):
+        if key in proof and not is_xsd_datetime(proof[key]):
+            raise MalformedTimestamp(
+                f"proof {key} is not a valid XSD dateTime: {safe_repr(proof[key])}")
+
+
+def require_akp_alg(jwk: Any, alg: str, *, cryptosuite: str) -> None:
+    """Require *jwk* to be the RFC 9964 ``AKP`` public key of exactly *alg*, or fail closed.
+
+    The ML-DSA suites take the alg (and so the parameter set and the hashData digest) from
+    the **cryptosuite**, not from the key: an AKP key has no ``crv``, so :func:`match_alg`'s
+    (kty, crv) selection does not apply. The key's own ``alg`` member is REQUIRED (RFC 9964)
+    and must name the same parameter set, which closes an ML-DSA-44/65 confusion; a key that
+    carries the private seed (``priv``) is refused as a malformed *public* key."""
+    if not isinstance(jwk, dict) or jwk.get("kty") != "AKP":
+        kty = jwk.get("kty") if isinstance(jwk, dict) else None
+        raise ProofMalformed(f"{cryptosuite} requires an AKP key, got kty={safe_repr(kty)}")
+    if jwk.get("alg") != alg:
+        raise ProofMalformed(
+            f"{cryptosuite} requires an AKP key with alg {alg!r}, got "
+            f"{safe_repr(jwk.get('alg'))}")
+    if "priv" in jwk:
+        raise ProofMalformed(f"{cryptosuite} public key carries a private 'priv' member")
+    if not isinstance(jwk.get("pub"), str):
+        raise ProofMalformed(f"{cryptosuite} AKP key has no string 'pub'")
+
+
 __all__ = [
     "ALG_PROFILE",
     "CredentialExpired",
@@ -843,10 +921,13 @@ __all__ = [
     "check_jwt_temporal",
     "check_numeric_dates",
     "check_presentation_binding",
+    "check_proof_created",
     "check_proof_purpose",
     "check_validity_window",
     "prepare_di_proof",
+    "require_akp_alg",
     "is_numeric_date",
+    "is_xsd_datetime",
     "leeway_seconds",
     "match_alg",
     "non_negative_seconds",

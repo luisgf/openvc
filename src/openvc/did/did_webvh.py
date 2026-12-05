@@ -307,6 +307,13 @@ class _WebvhReplay:
     pure compute, so only the fetch (sync vs async) differs between the two subclasses."""
 
     _did_to_url = staticmethod(_did_webvh_url)
+    _allow_pq = False
+
+    def _set_allow_pq(self, allow_pq: Any) -> None:
+        if type(allow_pq) is not bool:
+            raise DidWebvhError(
+                f"allow_pq must be True or False, got {type(allow_pq).__name__}")
+        self._allow_pq = allow_pq
 
     def supports(self, did: str) -> bool:
         return did.startswith("did:webvh:")
@@ -461,7 +468,11 @@ class _WebvhReplay:
             # A deactivated DID resolves, but its keys must not be handed back for
             # verification — fail closed so a caller cannot trust a retired identity.
             raise DidWebvhError(f"did:webvh {safe_repr(did)} is deactivated")
-        doc = parse_did_document(state)
+        # allow_pq widens only the returned document's verification methods; the log's own
+        # update keys stay classical (eddsa-jcs-2022), whatever the flag. The default call
+        # is the one it always was (no keyword), so it stays exactly as before.
+        doc = (parse_did_document(state, allow_pq=True) if self._allow_pq
+               else parse_did_document(state))
         if doc.id != did:       # defence in depth, as did:web: the document returned is the one
             raise DidWebvhError(                    # for the DID asked for, whatever the parser
                 f"resolved document id {safe_repr(doc.id)} != requested {safe_repr(did)}")
@@ -491,10 +502,16 @@ class DidWebvhResolver(_WebvhReplay):
 
     Takes an injected text fetch (``Callable[[str], str]`` returning the raw ``did.jsonl``);
     pass :func:`openvc.fetch.https_text_fetch`, or use
-    :func:`openvc.fetch.default_did_webvh_resolver`."""
+    :func:`openvc.fetch.default_did_webvh_resolver`.
 
-    def __init__(self, fetch: TextFetch) -> None:
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010, default ``False``; exactly ``True`` or ``False``)
+    also decodes an ML-DSA ``publicKeyMultibase`` (DRAFT multicodec) in the resolved document
+    to an ``AKP`` JWK; the log's update-key proofs are unaffected. The pipeline never flips
+    it on a resolver you built."""
+
+    def __init__(self, fetch: TextFetch, *, allow_pq: bool = False) -> None:
         self._fetch = fetch
+        self._set_allow_pq(allow_pq)
 
     def resolve(self, did: str) -> DidDocument:
         return self._replay(did, self._fetch(_did_webvh_url(did)))
@@ -504,10 +521,12 @@ class AsyncDidWebvhResolver(_WebvhReplay):
     """The async counterpart of :class:`DidWebvhResolver` — awaits an injected async text
     fetch (pass :func:`openvc.fetch.https_text_fetch_async`, or use
     :func:`openvc.fetch.default_async_did_webvh_resolver`), then replays the log (pure
-    compute). Identical history/proof/pre-rotation checks."""
+    compute). Identical history/proof/pre-rotation checks. *allow_pq* is as on
+    :class:`DidWebvhResolver`."""
 
-    def __init__(self, fetch: AsyncTextFetch) -> None:
+    def __init__(self, fetch: AsyncTextFetch, *, allow_pq: bool = False) -> None:
         self._fetch = fetch
+        self._set_allow_pq(allow_pq)
 
     async def resolve(self, did: str) -> DidDocument:
         return self._replay(did, await self._fetch(_did_webvh_url(did)))

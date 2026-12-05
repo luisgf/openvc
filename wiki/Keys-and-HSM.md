@@ -156,14 +156,16 @@ migration and why `ESP256`/`ESP384` are not accepted yet.
 ## Post-quantum: ML-DSA (experimental)
 
 > **Experimental — not a production trust path.** ML-DSA ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964))
-> ships behind an explicit opt-in, with **no golden-fixture conformance claim** (there are
-> no stable third-party ML-DSA VC vectors yet — the reason it is experimental). Design:
-> [ADR-0004](https://github.com/luisgf/openvc/blob/main/docs/adr/ADR-0004-ml-dsa-design.md).
+> ships behind an explicit opt-in. The JOSE/COSE wire formats are pinned by the RFC 9964
+> Appendix A examples and the Data Integrity suites by the W3C draft's test vectors, but the
+> W3C suites and the `did:key` code points are still drafts — the reason it is experimental.
+> Design: [ADR-0004](https://github.com/luisgf/openvc/blob/main/docs/adr/ADR-0004-ml-dsa-design.md),
+> [ADR-0010](https://github.com/luisgf/openvc/blob/main/docs/adr/ADR-0010-post-quantum-rollout.md).
 
 `openvc.keys.MLDSASigningKey` is a post-quantum backend behind the **same `SigningKey`
 protocol**: `alg` is the parameter set (`ML-DSA-44` / `ML-DSA-65` / `ML-DSA-87`), the
 private key is a 32-byte seed, and the JWK is the RFC 9964 **`AKP`** key type
-(`kty: "AKP"`, `pub`, `priv` — no `crv`). It needs the `[pq]` extra (`cryptography>=48`
+(`kty: "AKP"`, `pub`, `priv` — no `crv`). It needs the `[pq]` extra (`cryptography>=50`
 built against OpenSSL ≥ 3.5); check availability with `openvc.mldsa_available()`.
 
 ML-DSA is **never** in the default allow-list — the default suites reject `ML-DSA-*`

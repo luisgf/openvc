@@ -19,7 +19,7 @@ from typing import Any, Awaitable, Protocol, runtime_checkable
 
 from .. import _json
 from ..errors import OpenvcError
-from ..multibase import MultibaseError, decode_multibase, read_varint
+from ..multibase import BASE58BTC, BASE64URL, MultibaseError, decode_multibase, read_varint
 from ..proof._verify_common import safe_repr
 
 # multicodec varint heads for the public-key types openvc decodes from a Multikey
@@ -27,6 +27,17 @@ from ..proof._verify_common import safe_repr
 _MC_ED25519 = 0xED
 _MC_P256 = 0x1200
 _MC_P384 = 0x1201
+
+# EXPERIMENTAL post-quantum ML-DSA public keys (FIPS 204), decoded only on an explicit
+# ``allow_pq=True`` (ADR-0010 D6/D7). These code points are **DRAFT** in the multiformats
+# table (table.csv: mldsa-44-pub 0x1210, mldsa-65-pub 0x1211, mldsa-87-pub 0x1212, status
+# "draft") and may be reassigned; W3C *Quantum-Resistant Cryptosuites* (FPWD 2026-06-16)
+# uses 0x1210 (and its Editor's Draft 0x1211). code -> (JOSE alg of RFC 9964, raw size).
+_MC_MLDSA: dict[int, tuple[str, int]] = {
+    0x1210: ("ML-DSA-44", 1312),
+    0x1211: ("ML-DSA-65", 1952),
+    0x1212: ("ML-DSA-87", 2592),
+}
 
 # The W3C verification relationships a proofPurpose can name. Captured so a
 # verifier can bind a key to the purpose it is authorized for (a proof claiming
@@ -284,17 +295,47 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def multikey_to_jwk(multibase_key: str) -> dict[str, Any]:
+def _mldsa_pub_jwk(code: int, key: bytes) -> dict[str, Any] | None:
+    """The RFC 9964 ``AKP`` public JWK (``kty``/``alg``/``pub`` only, never ``priv``) for an
+    ML-DSA multicodec *code* and raw public *key*; ``None`` if *code* is not ML-DSA. A raw
+    key of the wrong length for its parameter set is a ``ValueError``."""
+    entry = _MC_MLDSA.get(code)
+    if entry is None:
+        return None
+    alg, size = entry
+    if len(key) != size:
+        raise ValueError(f"{alg} public key must be {size} bytes, got {len(key)}")
+    return {"kty": "AKP", "alg": alg, "pub": _b64url(key)}
+
+
+def multikey_to_jwk(multibase_key: str, *, allow_pq: bool = False) -> dict[str, Any]:
     """Decode a ``publicKeyMultibase`` Multikey to a public JWK.
 
     Handles the key types openvc verifies with — Ed25519 (multicodec ``0xed``) and the
     NIST curves P-256 (``0x1200``) / P-384 (``0x1201``, SEC1 compressed points) — the same
-    set as :mod:`openvc.did.did_key`. Raises :class:`~openvc.multibase.MultibaseError`
-    (or ``ValueError`` for an off-curve point / unknown codec) so the caller can skip an
-    undecodable method rather than crash."""
-    raw = decode_multibase(multibase_key)
+    set as :mod:`openvc.did.did_key`. These are base58btc (``z``) Multikeys.
+
+    With ``allow_pq=True`` (EXPERIMENTAL) it also decodes an ML-DSA Multikey — multicodec
+    ``0x1210`` / ``0x1211`` / ``0x1212`` (DRAFT code points) — to an ``AKP`` JWK. W3C
+    *Quantum-Resistant Cryptosuites* §2.1.1 encodes these with the base64url-no-pad
+    header (``u``), so an ML-DSA Multikey must be ``u`` and a classical one ``z``.
+
+    Raises :class:`~openvc.multibase.MultibaseError` (or ``ValueError`` for an off-curve
+    point / unknown or disabled codec) so the caller can skip an undecodable method
+    rather than crash."""
+    if type(allow_pq) is not bool:
+        raise ValueError(f"allow_pq must be True or False, got {type(allow_pq).__name__}")
+    pq = allow_pq and isinstance(multibase_key, str) and multibase_key.startswith(BASE64URL)
+    raw = decode_multibase(multibase_key, base=BASE64URL if pq else BASE58BTC)
     code, off = read_varint(raw)
     key = raw[off:]
+    if pq:
+        jwk = _mldsa_pub_jwk(code, key)
+        if jwk is None:
+            raise ValueError(f"a base64url Multikey must be ML-DSA, got multicodec 0x{code:x}")
+        return jwk
+    if code in _MC_MLDSA:
+        raise ValueError(f"ML-DSA Multikey 0x{code:x} needs allow_pq=True and the 'u' header")
     if code == _MC_ED25519:
         if len(key) != 32:
             raise ValueError(f"Ed25519 Multikey must be 32 bytes, got {len(key)}")
@@ -312,7 +353,7 @@ def multikey_to_jwk(multibase_key: str) -> dict[str, Any]:
     raise ValueError(f"unsupported Multikey multicodec 0x{code:x}")
 
 
-def _vm_public_jwk(vm: dict[str, Any]) -> dict[str, Any] | None:
+def _vm_public_jwk(vm: dict[str, Any], allow_pq: bool = False) -> dict[str, Any] | None:
     """The verification method's public key as a JWK — from ``publicKeyJwk`` directly, or
     converted from a ``publicKeyMultibase`` Multikey. ``None`` if neither is present or the
     Multikey is an undecodable type (the method is then skipped, as before)."""
@@ -322,13 +363,13 @@ def _vm_public_jwk(vm: dict[str, Any]) -> dict[str, Any] | None:
     mb = vm.get("publicKeyMultibase")
     if isinstance(mb, str):
         try:
-            return multikey_to_jwk(mb)
+            return multikey_to_jwk(mb, allow_pq=allow_pq)
         except (MultibaseError, ValueError, TypeError):
             return None
     return None
 
 
-def parse_did_document(raw: dict[str, Any]) -> DidDocument:
+def parse_did_document(raw: dict[str, Any], *, allow_pq: bool = False) -> DidDocument:
     """Parse a W3C DID document. Tolerates a `didDocument` wrapper or a bare doc
     (the EBSI DID Registry returns it bare, as application/did+ld+json). Verification
     methods may carry ``publicKeyJwk`` or a ``publicKeyMultibase`` Multikey (did:webvh and
@@ -351,7 +392,14 @@ def parse_did_document(raw: dict[str, Any]) -> DidDocument:
     a dropped entry grants nothing. The ``kid``-less fallback to the sole key counts the
     methods that remain, so a dropped method that carried a key no longer makes it
     ambiguous (as a method with an undecodable Multikey never did). An ``id`` / ``type`` /
-    ``controller`` that is not a string reads as ``""``."""
+    ``controller`` that is not a string reads as ``""``.
+
+    *allow_pq* (EXPERIMENTAL, default ``False``) also decodes an ML-DSA ``u`` Multikey to an
+    ``AKP`` JWK (:func:`multikey_to_jwk`); without it such a method is skipped, as an
+    undecodable Multikey always was, so a classical lane never sees a PQ key."""
+    if type(allow_pq) is not bool:
+        raise DidResolutionError(
+            f"allow_pq must be True or False, got {type(allow_pq).__name__}")
     if not isinstance(raw, dict):            # an injected fetch can hand over any JSON value
         raise DidResolutionError(
             f"DID document must be a JSON object, not {type(raw).__name__}")
@@ -373,7 +421,7 @@ def parse_did_document(raw: dict[str, Any]) -> DidDocument:
         for vm in _array(doc.get("verificationMethod", []), "verificationMethod")
         # an entry without a string id names no key (VerificationMethod.kid splits it)
         if isinstance(vm, dict) and isinstance(vm.get("id"), str)
-        and (jwk := _vm_public_jwk(vm)) is not None
+        and (jwk := _vm_public_jwk(vm, allow_pq)) is not None
     ]
     relationships = {
         key: _relationship_refs(doc, key) for key in RELATIONSHIP_KEYS if key in doc

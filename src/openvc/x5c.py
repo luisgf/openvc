@@ -22,6 +22,18 @@ Two things make this safe:
 Only an **EC P-256** leaf is usable (the JOSE allow-list is ``{ES256, ES384, EdDSA, Ed25519}``; an
 RSA leaf is rejected by the algorithm allow-list anyway). openvc ships no root
 store — the trust anchors are the caller's.
+
+**EXPERIMENTAL post-quantum opt-in (ADR-0010 D5).** :func:`resolve_x5c_key`,
+:func:`leaf_public_jwk`, :func:`resolve_mdoc_signer` and :func:`resolve_mdoc_signer_key`
+take ``allow_pq`` (default ``False``, exactly a ``bool``). With ``allow_pq=True`` an
+ML-DSA leaf (RFC 9881: id-ml-dsa-44/65/87) maps to its RFC 9964 ``AKP`` JWK
+(``{"kty": "AKP", "alg": "ML-DSA-xx", "pub": ...}``). Without it ML-DSA is refused
+**anywhere in the chain, before any crypto**: a presented certificate (leaf or
+intermediate) whose signature algorithm or public key is ML-DSA raises :class:`X5cError`
+before path validation runs, and an ML-DSA trust anchor is left out of the path-building
+store, so ``cryptography``'s verifier (which accepts ML-DSA from version 50) never runs an
+ML-DSA verification for an opted-out caller. :func:`validate_cert_chain` takes the same
+flag, default ``False``.
 """
 from __future__ import annotations
 
@@ -98,6 +110,57 @@ def _leaf_public_key(leaf: Any) -> Any:
         raise X5cError("x5c leaf certificate public key cannot be decoded") from exc
 
 
+def _require_flag(allow_pq: Any) -> None:
+    # ADR-0010 D1: a flag that widens what is accepted is exactly True or False.
+    if type(allow_pq) is not bool:
+        raise X5cError(f"allow_pq must be True or False, got {type(allow_pq).__name__}")
+
+
+# RFC 9881 §2: id-ml-dsa-44 / -65 / -87, used both as the SPKI algorithm and as the
+# certificate signatureAlgorithm.
+_MLDSA_OIDS = frozenset({
+    "2.16.840.1.101.3.4.3.17", "2.16.840.1.101.3.4.3.18", "2.16.840.1.101.3.4.3.19"})
+
+
+def _is_mldsa_cert(cert: Any) -> bool:
+    """Whether *cert* is signed with ML-DSA or carries an ML-DSA public key. Reads the two
+    algorithm OIDs only — no key is decoded and nothing is verified."""
+    try:
+        sig_oid = cert.signature_algorithm_oid.dotted_string
+        key_oid = cert.public_key_algorithm_oid.dotted_string
+    except _lazy_errors() as exc:
+        raise X5cError("certificate algorithm identifier cannot be decoded") from exc
+    return sig_oid in _MLDSA_OIDS or key_oid in _MLDSA_OIDS
+
+
+def _refuse_mldsa_chain(certs: Sequence[Any], allow_pq: bool) -> None:
+    """ADR-0010 D1/D5: without the opt-in, an ML-DSA certificate anywhere in the presented
+    chain is refused before path validation (so before any ML-DSA verification)."""
+    if allow_pq:
+        return
+    for i, cert in enumerate(certs):
+        if _is_mldsa_cert(cert):
+            role = "leaf" if i == 0 else f"intermediate #{i}"
+            raise X5cError(
+                f"x5c {role} certificate uses ML-DSA (RFC 9881, experimental); it needs "
+                f"allow_pq=True")
+
+
+def _mldsa_public_jwk(pub: Any) -> dict[str, Any] | None:
+    """The RFC 9964 ``AKP`` public JWK of an ML-DSA certificate key, or ``None`` when *pub*
+    is not ML-DSA (or this ``cryptography`` has no ML-DSA, so it cannot be one)."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+    except ImportError:                               # cryptography < 48: no ML-DSA keys
+        return None
+    for alg, cls_name in (("ML-DSA-44", "MLDSA44PublicKey"), ("ML-DSA-65", "MLDSA65PublicKey"),
+                          ("ML-DSA-87", "MLDSA87PublicKey")):
+        cls = getattr(mldsa, cls_name, None)
+        if cls is not None and isinstance(pub, cls):
+            return {"kty": "AKP", "alg": alg, "pub": _b64url(pub.public_bytes_raw())}
+    return None
+
+
 def _check_issuer_binding(leaf: Any, iss: str) -> None:
     from cryptography import x509
     from cryptography.x509 import DNSName, UniformResourceIdentifier
@@ -121,9 +184,13 @@ def _check_issuer_binding(leaf: Any, iss: str) -> None:
     raise X5cError(f"issuer {iss!r} is not in the x5c leaf certificate's SAN (not bound)")
 
 
-def _leaf_p256_jwk(leaf: Any) -> dict[str, Any]:
+def _leaf_p256_jwk(leaf: Any, *, allow_pq: bool = False) -> dict[str, Any]:
     from cryptography.hazmat.primitives.asymmetric import ec
     pub = _leaf_public_key(leaf)
+    if allow_pq:
+        akp = _mldsa_public_jwk(pub)
+        if akp is not None:
+            return akp
     if not isinstance(pub, ec.EllipticCurvePublicKey) or not isinstance(pub.curve, ec.SECP256R1):
         raise X5cError("x5c leaf key is not EC P-256 (only ES256 is supported)")
     nums = pub.public_numbers()
@@ -144,6 +211,7 @@ def validate_cert_chain(
     *,
     trust_anchors: Sequence[Any],
     now: datetime | None = None,
+    allow_pq: bool = False,
 ) -> None:
     """Path-validate *leaf* + *intermediates* (``x509.Certificate`` objects, leaf first)
     to one of *trust_anchors* at *now* — the shared X.509 core behind both the JOSE
@@ -151,8 +219,14 @@ def validate_cert_chain(
     validity windows, name chaining and ``basicConstraints`` (``cryptography`` refuses to
     skip the latter, so a non-CA cert cannot be smuggled in as an intermediate); only the
     TLS-specific EKU is relaxed (a VC/mdoc signer cert is not a TLS server cert). Raises
-    :class:`X5cError` on any failure; returns ``None`` on success."""
-    _validate_to_anchor(leaf, intermediates, trust_anchors=trust_anchors, now=now)
+    :class:`X5cError` on any failure; returns ``None`` on success.
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010 D5; exactly ``True`` or ``False``): without it
+    a presented ML-DSA certificate (RFC 9881 signature or key) is refused before path
+    validation, and ML-DSA trust anchors are not used."""
+    _require_flag(allow_pq)
+    _validate_to_anchor(leaf, intermediates, trust_anchors=trust_anchors, now=now,
+                        allow_pq=allow_pq)
 
 
 def _validate_to_anchor(
@@ -161,6 +235,7 @@ def _validate_to_anchor(
     *,
     trust_anchors: Sequence[Any],
     now: datetime | None,
+    allow_pq: bool = False,
 ) -> Any:
     """The body of :func:`validate_cert_chain`, returning the **matched trust anchor**
     (the last certificate of the verified chain — matched by key, not by name, so a
@@ -177,6 +252,14 @@ def _validate_to_anchor(
     anchors = [a for a in trust_anchors if isinstance(a, x509.Certificate)]
     if not anchors:
         raise X5cError("no trust anchors given (a sequence of x509.Certificate roots)")
+    # Before any crypto: an opted-out caller never path-validates through ML-DSA, neither
+    # in the presented chain nor at the anchor (left out of the store, so never matched).
+    _refuse_mldsa_chain([leaf, *intermediates], allow_pq)
+    if not allow_pq:
+        anchors = [a for a in anchors if not _is_mldsa_cert(a)]
+        if not anchors:
+            raise X5cError("every trust anchor uses ML-DSA (RFC 9881, experimental); it "
+                           "needs allow_pq=True")
 
     # webpki CA policy keeps basicConstraints/path checks strict; permit_all on the
     # end-entity relaxes only the TLS EKU a VC / mdoc signer cert would not carry.
@@ -196,6 +279,8 @@ def _validate_to_anchor(
     anchor = verified.chain[-1] if verified.chain else None
     if anchor is None or anchor not in anchors:          # defensive: never report a non-anchor
         raise X5cError("certificate chain did not end at one of the given trust anchors")
+    if not allow_pq and any(_is_mldsa_cert(c) for c in verified.chain):  # defensive
+        raise X5cError("certificate chain uses ML-DSA; it needs allow_pq=True")
     return anchor
 
 
@@ -205,17 +290,27 @@ def resolve_x5c_key(
     *,
     trust_anchors: Sequence[Any],
     now: datetime | None = None,
+    allow_pq: bool = False,
 ) -> dict[str, Any]:
     """Validate the *x5c* chain (leaf first) against *trust_anchors* (trusted root
     ``x509.Certificate`` objects), confirm the leaf is bound to *iss* via its SAN,
     and return the leaf's public key as an EC P-256 JWK.
 
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010 D5) also accepts an ML-DSA leaf and returns its
+    ``AKP`` JWK, and lets the chain use ML-DSA; the caller's JOSE verifier must itself have
+    opted in to ``ML-DSA-*``. Without it any ML-DSA certificate in the chain is refused, and
+    an ML-DSA anchor not used, before path validation.
+
     Raises :class:`X5cError` on a malformed chain, a path-validation failure, an
-    unbound issuer, or a non-P-256 leaf key."""
+    unbound issuer, or a non-P-256 (and, with *allow_pq*, non-ML-DSA) leaf key."""
+    _require_flag(allow_pq)
     chain = load_x5c_chain(x5c)
-    validate_cert_chain(chain[0], chain[1:], trust_anchors=trust_anchors, now=now)
+    # the leaf key type is checked against the flag before any chain crypto
+    jwk = _leaf_p256_jwk(chain[0], allow_pq=allow_pq)
+    validate_cert_chain(chain[0], chain[1:], trust_anchors=trust_anchors, now=now,
+                        allow_pq=allow_pq)
     _check_issuer_binding(chain[0], iss)
-    return _leaf_p256_jwk(chain[0])
+    return jwk
 
 
 def load_der_chain(x5chain: Sequence[Any]) -> list:
@@ -237,13 +332,21 @@ def load_der_chain(x5chain: Sequence[Any]) -> list:
     return chain
 
 
-def leaf_public_jwk(leaf: Any) -> dict[str, Any]:
+def leaf_public_jwk(leaf: Any, *, allow_pq: bool = False) -> dict[str, Any]:
     """A certificate's public key as a JWK, restricted to the curves
     :func:`openvc.keys.verify_signature` accepts (EC P-256 / P-384, Ed25519). Any other
     key type — notably RSA — raises :class:`X5cError` rather than producing a JWK no
-    allow-listed algorithm could consume."""
+    allow-listed algorithm could consume.
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010 D5; exactly ``True`` or ``False``) also maps an
+    ML-DSA key (RFC 9881) to its RFC 9964 ``AKP`` JWK; without it ML-DSA is refused."""
     from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+    _require_flag(allow_pq)
     pub = _leaf_public_key(leaf)
+    if allow_pq:
+        akp = _mldsa_public_jwk(pub)
+        if akp is not None:
+            return akp
     if isinstance(pub, ec.EllipticCurvePublicKey):
         if isinstance(pub.curve, ec.SECP256R1):
             name, size = "P-256", 32
@@ -385,6 +488,7 @@ def resolve_mdoc_signer(
     *,
     trust_anchors: Sequence[Any],
     now: datetime | None = None,
+    allow_pq: bool = False,
 ) -> MdocSigner:
     """Validate an mdoc ``IssuerAuth`` ``x5chain`` (COSE label 33: DER certificates,
     leaf first) to a caller-provided **IACA** anchor set and return the document signer:
@@ -397,14 +501,23 @@ def resolve_mdoc_signer(
     matched IACA's (mandatory on both) and so does ``stateOrProvinceName`` when both carry
     it. The ``docType`` and ``validityInfo`` are bound against the MSO by the mdoc verifier,
     not the certificate. Raises :class:`X5cError` on a malformed chain, a path-validation
-    failure, a missing DS EKU, a country / state mismatch, or an unusable leaf key."""
+    failure, a missing DS EKU, a country / state mismatch, or an unusable leaf key.
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010 D5) also accepts an ML-DSA document-signer key
+    and returns it as an ``AKP`` JWK, and lets the chain use ML-DSA. Without it an ML-DSA
+    DS key, an ML-DSA-signed certificate in the chain or an ML-DSA IACA is refused (or, for
+    the IACA, not used) before path validation."""
+    _require_flag(allow_pq)
     chain = load_der_chain(x5chain)
-    anchor = _validate_to_anchor(chain[0], chain[1:], trust_anchors=trust_anchors, now=now)
+    # the DS key type is checked against the flag before any chain crypto
+    public_jwk = leaf_public_jwk(chain[0], allow_pq=allow_pq)
+    anchor = _validate_to_anchor(chain[0], chain[1:], trust_anchors=trust_anchors, now=now,
+                                 allow_pq=allow_pq)
     _require_mdoc_ds_eku(chain[0])
     ds_subject = _subject_attributes(chain[0], "document-signer")
     anchor_subject = _subject_attributes(anchor, "IACA anchor")
     _require_same_country_and_state(ds_subject, anchor_subject)
-    return MdocSigner(leaf_public_jwk(chain[0]), ds_subject, anchor_subject)
+    return MdocSigner(public_jwk, ds_subject, anchor_subject)
 
 
 def resolve_mdoc_signer_key(
@@ -412,11 +525,13 @@ def resolve_mdoc_signer_key(
     *,
     trust_anchors: Sequence[Any],
     now: datetime | None = None,
+    allow_pq: bool = False,
 ) -> dict[str, Any]:
     """:func:`resolve_mdoc_signer` reduced to the document-signer leaf's public JWK — the
     same validation (path, DS EKU, §9.3.3 country / state equality), the key alone. Raises
-    :class:`X5cError` as that function does."""
-    return resolve_mdoc_signer(x5chain, trust_anchors=trust_anchors, now=now).public_jwk
+    :class:`X5cError` as that function does. *allow_pq* is passed through (EXPERIMENTAL)."""
+    return resolve_mdoc_signer(x5chain, trust_anchors=trust_anchors, now=now,
+                               allow_pq=allow_pq).public_jwk
 
 
 __all__ = [

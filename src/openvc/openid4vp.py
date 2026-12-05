@@ -110,6 +110,14 @@ _SHAPE_VC = "vc"        # a bare Verifiable Credential (OpenID4VP 1.0 §B.1, #20
 # selective-disclosure issuance, not a holder proof, so it is excluded).
 _LDP_VP_CRYPTOSUITES = frozenset({
     "eddsa-rdfc-2022", "eddsa-jcs-2022", "ecdsa-rdfc-2019", "ecdsa-jcs-2019"})
+# EXPERIMENTAL (ADR-0010 D6): the draft ML-DSA suites, accepted for the holder proof only
+# under allow_pq=True. Spelled out to keep the import light; a test pins them equal to
+# openvc.proof.di_mldsa.MLDSA_CRYPTOSUITES.
+_LDP_VP_CRYPTOSUITES_PQ = frozenset({
+    "mldsa44-rdfc-2024", "mldsa44-jcs-2024", "mldsa65-rdfc-2024", "mldsa65-jcs-2024"})
+# The holder-proof suites that canonicalize RDF, so take extra_contexts.
+_LDP_VP_RDF_CRYPTOSUITES = frozenset({
+    "eddsa-rdfc-2022", "ecdsa-rdfc-2019", "mldsa44-rdfc-2024", "mldsa65-rdfc-2024"})
 
 
 # --------------------------------------------------------------------------- #
@@ -233,6 +241,7 @@ def verify_vp_token(
     resolve_status_list_token: Any = None,
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
+    allow_pq: bool = False,
 ) -> VpTokenVerification:
     """Verify an OpenID4VP 1.0 ``vp_token`` against the query and request binding.
 
@@ -273,6 +282,15 @@ def verify_vp_token(
     response-encryption key thumbprint for that transcript (``None`` when unencrypted).
     The verified :class:`VerifiedPresentation` carries one :class:`openvc.mdoc.VerifiedMdoc`
     per document in ``credentials``.
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010, default ``False``; exactly ``True`` or
+    ``False``, else :class:`OpenID4VPError` up front) opts every lane into ML-DSA: the
+    VP-JWT holder signature, the ``ldp_vc`` holder proof (the draft ``mldsa44-*`` /
+    ``mldsa65-*`` cryptosuites), every embedded or bare credential (it is the nested
+    ``VerificationPolicy.allow_pq``), the SD-JWT VC issuer JWT and KB-JWT, an ``x5c`` ML-DSA
+    leaf, and the ``mso_mdoc`` ``IssuerAuth`` / ``DeviceAuth``. A *resolver* or status
+    resolver you pass keeps its own ``allow_pq``: construct it with ``allow_pq=True`` too
+    when it must decode an ML-DSA key or verify an ML-DSA status list.
 
     Returns a :class:`VpTokenVerification`. Raises :class:`VpTokenMalformed` on a
     shape violation, :class:`UnsupportedPresentationFormat` for an ``ldp_vc`` presentation
@@ -425,6 +443,7 @@ def verify_vp_token(
     # off, and a lane with no SD-JWT in it would otherwise never look at kb_max_age_s.
     leeway_seconds(leeway_s, error=OpenID4VPError)
     non_negative_seconds(kb_max_age_s, name="kb_max_age_s", error=OpenID4VPError)
+    _check_allow_pq(allow_pq)
     if not nonce:
         raise ClaimsInvalid("verify_vp_token requires a non-empty nonce")
     accepted_auds = _dc_api_accepted_auds(client_id, expected_origins)
@@ -453,7 +472,8 @@ def verify_vp_token(
                     x5c_trust_anchors=x5c_trust_anchors,
                     resolve_status_list=resolve_status_list,
                     resolve_status_list_token=resolve_status_list_token,
-                    require_status=require_status, kb_max_age_s=kb_max_age_s))
+                    require_status=require_status, kb_max_age_s=kb_max_age_s,
+                    allow_pq=allow_pq))
     except RecursionError as exc:       # backstop: a value nested past the stack
         raise VpTokenMalformed("vp_token is nested too deeply to verify") from exc
     return VpTokenVerification(presentations=tuple(verified))
@@ -480,6 +500,7 @@ def verify_encrypted_vp_response(
     resolve_status_list_token: Any = None,
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
+    allow_pq: bool = False,
 ) -> VpTokenVerification:
     """Decrypt a HAIP ``direct_post.jwt`` response (a JWE) and verify its ``vp_token``.
 
@@ -492,11 +513,13 @@ def verify_encrypted_vp_response(
     *client_id* binding). The response ``state`` is **not** checked here — match it to
     your session yourself (call :func:`openvc.jwe.decrypt_compact` if you need the raw
     response object). Raises :class:`~openvc.jwe.JweError` on a decryption failure and
-    the same errors as :func:`verify_vp_token` thereafter.
+    the same errors as :func:`verify_vp_token` thereafter. *allow_pq* (**EXPERIMENTAL**)
+    is :func:`verify_vp_token`'s; the JWE itself stays classical (ADR-0010 D9).
     """
     from .jwe import decrypt_compact
 
     leeway_seconds(leeway_s, error=OpenID4VPError)     # before the decryption, not after it
+    _check_allow_pq(allow_pq)
     plaintext = decrypt_compact(response, key=key)
     try:
         payload = _json.loads(plaintext)
@@ -515,7 +538,14 @@ def verify_encrypted_vp_response(
         x5c_trust_anchors=x5c_trust_anchors,
         resolve_status_list=resolve_status_list,
         resolve_status_list_token=resolve_status_list_token,
-        require_status=require_status)
+        require_status=require_status, allow_pq=allow_pq)
+
+
+def _check_allow_pq(allow_pq: Any) -> None:
+    """*allow_pq* is exactly ``True`` or ``False``: type(), never truthiness, so the string
+    ``"false"`` from a configuration cannot switch the EXPERIMENTAL opt-in on."""
+    if type(allow_pq) is not bool:
+        raise OpenID4VPError(f"allow_pq must be True or False, got {type(allow_pq).__name__}")
 
 
 def _parse_vp_token(vp_token: Mapping[str, Any] | str) -> Mapping[str, Any]:
@@ -736,6 +766,7 @@ def _verify_one(
     resolve_status_list_token: Any = None,
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
+    allow_pq: bool = False,
 ) -> VerifiedPresentation:
     fmt = query["format"]
     # mso_mdoc binds the holder through DeviceAuth over a SessionTranscript, not a
@@ -750,7 +781,7 @@ def _verify_one(
         return _verify_mso_mdoc(
             query_id, query, presentation, nonce=nonce, expected_origins=expected_origins,
             trust_anchors=trust_anchors, now=now, leeway_s=leeway_s,
-            jwk_thumbprint=mdoc_jwk_thumbprint)
+            jwk_thumbprint=mdoc_jwk_thumbprint, allow_pq=allow_pq)
     # DCQL meta.type_values (the W3C formats) and meta.vct_values (dc+sd-jwt) are read
     # before anything is verified. _index_dcql has already validated every query's
     # constraint, answered or not (#254), so a malformed one never reaches this point:
@@ -785,7 +816,7 @@ def _verify_one(
             x5c_trust_anchors=x5c_trust_anchors,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
-            require_status=require_status, kb_max_age_s=kb_max_age_s)
+            require_status=require_status, kb_max_age_s=kb_max_age_s, allow_pq=allow_pq)
     # The audience is the client_id (redirect flow) or the DC-API calling origin.
     aud = _effective_audience(fmt, presentation, client_id, accepted_auds)
     if fmt == FORMAT_SD_JWT_VC:
@@ -798,7 +829,7 @@ def _verify_one(
             x5c_trust_anchors=x5c_trust_anchors,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
-            require_status=require_status)
+            require_status=require_status, allow_pq=allow_pq)
     if fmt == FORMAT_JWT_VC:
         return _verify_jwt_vp(
             query_id, presentation, require_binding=require_binding,
@@ -810,7 +841,7 @@ def _verify_one(
             x5c_trust_anchors=x5c_trust_anchors,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
-            require_status=require_status)
+            require_status=require_status, allow_pq=allow_pq)
     if fmt == FORMAT_LDP_VC:
         return _verify_ldp_vp(
             query_id, presentation, require_binding=require_binding,
@@ -822,7 +853,7 @@ def _verify_one(
             x5c_trust_anchors=x5c_trust_anchors,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
-            require_status=require_status)
+            require_status=require_status, allow_pq=allow_pq)
     raise UnsupportedPresentationFormat(
         f"Credential Query {query_id!r} has unknown format {fmt!r}")
 
@@ -876,7 +907,7 @@ def _verify_mso_mdoc(
     query_id: str, query: Mapping[str, Any], presentation: Any, *,
     nonce: str, expected_origins: Sequence[str] | None,
     trust_anchors: Sequence[Any] | None, now: datetime | None, leeway_s: int,
-    jwk_thumbprint: bytes | None,
+    jwk_thumbprint: bytes | None, allow_pq: bool = False,
 ) -> VerifiedPresentation:
     from . import mdoc
 
@@ -906,7 +937,7 @@ def _verify_mso_mdoc(
             documents = mdoc.verify_device_response(
                 device_response, trust_anchors=trust_anchors,
                 session_transcript=transcript, now=now, leeway_s=leeway_s,
-                expected_doc_type=expected_doc_type)
+                expected_doc_type=expected_doc_type, allow_pq=allow_pq)
         except mdoc.MdocDeviceAuthError as exc:
             last_error = exc
             continue
@@ -927,6 +958,7 @@ def _verify_sd_jwt_vc(
     resolve_status_list_token: Any = None,
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
+    allow_pq: bool = False,
 ) -> VerifiedPresentation:
     from .verify import (
         FORMAT_SD_JWT_VC as _PIPELINE_SD_JWT,
@@ -948,7 +980,7 @@ def _verify_sd_jwt_vc(
     policy = VerificationPolicy(
         audience=client_id, nonce=nonce, require_key_binding=require_binding,
         require_status=require_status, now=now, leeway_s=leeway_s,
-        kb_max_age_s=kb_max_age_s)
+        kb_max_age_s=kb_max_age_s, allow_pq=allow_pq)
     result = verify_credential(
         presentation, policy=policy, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
@@ -1002,6 +1034,7 @@ def _verify_jwt_vp(
     resolve_status_list_token: Any = None,
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
+    allow_pq: bool = False,
     type_values: list[list[str]] | None = None,
     extra_contexts: Mapping[str, dict] | None = None,
 ) -> VerifiedPresentation:
@@ -1014,11 +1047,12 @@ def _verify_jwt_vp(
     # Nested SD-JWT VCs are held to the caller's KB-JWT window too, not the default, and
     # need a KB-JWT at all when the query requires holder binding.
     policy = VerificationPolicy(require_status=require_status, now=now, leeway_s=leeway_s,
-                                kb_max_age_s=kb_max_age_s, require_key_binding=require_binding)
+                                kb_max_age_s=kb_max_age_s, require_key_binding=require_binding,
+                                allow_pq=allow_pq)
     # resolver mode authenticates the holder from `iss`, so require_holder_binding binds
     # subject==holder without needing expected_holder (VP-JWT enforces that invariant).
     # The suite also binds any nested SD-JWT's KB-JWT to this same aud + nonce.
-    verified = VpJwtProofSuite(leeway_s=leeway_s).verify(
+    verified = VpJwtProofSuite(leeway_s=leeway_s, allow_pq=allow_pq).verify(
         presentation, audience=client_id, nonce=nonce, resolver=resolver,
         require_holder_binding=require_holder_binding, policy=policy,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
@@ -1051,6 +1085,7 @@ def _verify_ldp_vp(
     resolve_status_list_token: Any = None,
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
+    allow_pq: bool = False,
     type_values: list[list[str]] | None = None,
 ) -> VerifiedPresentation:
     from .verify import VerificationPolicy, verify_credential
@@ -1086,7 +1121,8 @@ def _verify_ldp_vp(
             f"holder proof")
     cryptosuite = proof.get("cryptosuite")
     # a JSON array/object cryptosuite is unhashable: type-check before `in frozenset`
-    if not isinstance(cryptosuite, str) or cryptosuite not in _LDP_VP_CRYPTOSUITES:
+    accepted = _LDP_VP_CRYPTOSUITES | _LDP_VP_CRYPTOSUITES_PQ if allow_pq else _LDP_VP_CRYPTOSUITES
+    if not isinstance(cryptosuite, str) or cryptosuite not in accepted:
         raise UnsupportedPresentationFormat(
             f"the {FORMAT_LDP_VC} Presentation for {query_id!r} uses an unsupported "
             f"Data Integrity cryptosuite {safe_repr(cryptosuite)}")
@@ -1095,11 +1131,11 @@ def _verify_ldp_vp(
     # transaction nonce, domain = the full prefixed client_id. The holder key is
     # resolved from the proof's verificationMethod and must be authorized for
     # `authentication` in its DID document (the suite enforces this).
-    suite = _di_suite_for(str(cryptosuite), leeway_s)
+    suite = _di_suite_for(str(cryptosuite), leeway_s, allow_pq=allow_pq)
     verify_kwargs: dict[str, Any] = dict(
         resolver=resolver, expected_proof_purpose="authentication",
         expected_challenge=nonce, expected_domain=client_id, now=now)
-    if cryptosuite in ("eddsa-rdfc-2022", "ecdsa-rdfc-2019"):   # RDF suites take contexts
+    if cryptosuite in _LDP_VP_RDF_CRYPTOSUITES:                  # RDF suites take contexts
         verify_kwargs["extra_contexts"] = extra_contexts
     verified_vp = suite.verify(dict(presentation), **verify_kwargs)
 
@@ -1113,7 +1149,8 @@ def _verify_ldp_vp(
     # Nested SD-JWT VCs are held to the caller's KB-JWT window too, not the default, and
     # need a KB-JWT at all when the query requires holder binding.
     policy = VerificationPolicy(require_status=require_status, now=now, leeway_s=leeway_s,
-                                kb_max_age_s=kb_max_age_s, require_key_binding=require_binding)
+                                kb_max_age_s=kb_max_age_s, require_key_binding=require_binding,
+                                allow_pq=allow_pq)
     credentials = tuple(
         verify_credential(
             vc, policy=policy, resolver=resolver, extra_contexts=extra_contexts,
@@ -1266,6 +1303,7 @@ def _verify_bare_w3c_vc(
     resolve_status_list_token: Any = None,
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
+    allow_pq: bool = False,
 ) -> VerifiedPresentation:
     from .verify import VerificationPolicy, verify_credential
 
@@ -1280,7 +1318,8 @@ def _verify_bare_w3c_vc(
     # None also keeps RFC 7519 §4.1.3 closed: a VC-JWT that is restricted to an audience
     # (carries `aud`) is rejected, since no audience can name this verifier.
     policy = VerificationPolicy(
-        require_status=require_status, now=now, leeway_s=leeway_s, kb_max_age_s=kb_max_age_s)
+        require_status=require_status, now=now, leeway_s=leeway_s, kb_max_age_s=kb_max_age_s,
+        allow_pq=allow_pq)
     result = verify_credential(
         presentation if fmt == FORMAT_JWT_VC else dict(presentation),
         policy=policy, resolver=resolver, extra_contexts=extra_contexts,
@@ -1301,6 +1340,7 @@ def _check_bare_format(query_id: str, fmt: str, result: Any) -> None:
     # as a Data Integrity credential. Defence in depth: _w3c_shape already keeps the other
     # shapes out.
     from .verify import (
+        _PQ_CRYPTOSUITE_FORMAT,
         FORMAT_DI_ECDSA_JCS,
         FORMAT_DI_ECDSA_RDFC,
         FORMAT_DI_ECDSA_SD,
@@ -1309,17 +1349,24 @@ def _check_bare_format(query_id: str, fmt: str, result: Any) -> None:
         FORMAT_VC_JWT,
     )
 
+    # The ML-DSA formats can only have verified under allow_pq=True (detect_format).
     expected = ((FORMAT_VC_JWT,) if fmt == FORMAT_JWT_VC else (
         FORMAT_DI_EDDSA, FORMAT_DI_EDDSA_JCS, FORMAT_DI_ECDSA_RDFC, FORMAT_DI_ECDSA_JCS,
-        FORMAT_DI_ECDSA_SD))
+        FORMAT_DI_ECDSA_SD, *_PQ_CRYPTOSUITE_FORMAT.values()))
     if getattr(result, "format", None) not in expected:
         raise VpTokenMalformed(
             f"the bare credential for {query_id!r} did not verify as a {fmt} credential "
             f"(got {safe_repr(getattr(result, 'format', None))})")
 
 
-def _di_suite_for(cryptosuite: str, leeway_s: int) -> Any:
-    # cryptosuite is pre-validated against _LDP_VP_CRYPTOSUITES by the caller.
+def _di_suite_for(cryptosuite: str, leeway_s: int, *, allow_pq: bool = False) -> Any:
+    # cryptosuite is pre-validated against _LDP_VP_CRYPTOSUITES (and, only under
+    # allow_pq, _LDP_VP_CRYPTOSUITES_PQ) by the caller.
+    if cryptosuite in _LDP_VP_CRYPTOSUITES_PQ:
+        from .proof.di_mldsa import MldsaJcsProofSuite, MldsaRdfcProofSuite
+        cls: Any = (MldsaRdfcProofSuite if cryptosuite in _LDP_VP_RDF_CRYPTOSUITES
+                    else MldsaJcsProofSuite)
+        return cls(leeway_s=leeway_s, allow_pq=allow_pq)
     if cryptosuite == "eddsa-rdfc-2022":
         from .proof.data_integrity import DataIntegrityProofSuite
         return DataIntegrityProofSuite(leeway_s=leeway_s)
