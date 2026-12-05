@@ -14,6 +14,15 @@ Like the JOSE path, the **algorithm is allow-listed before any crypto runs**: on
 ``HMAC 256/256`` (``5``) for the MAC. Everything else — RSA, ES512, the reserved
 values — is rejected up front, mirroring the JOSE ``{ES256, ES384, EdDSA}`` allow-list.
 There is **no signing surface here** (ADR-0005): openvc consumes and verifies.
+
+**EXPERIMENTAL post-quantum opt-in (ADR-0010 D4).** :func:`verify_sign1` and
+:func:`cose_key_to_jwk` take ``allow_pq`` (default ``False``, exactly a ``bool``). Only
+``allow_pq=True`` merges :data:`COSE_ALG_TO_JOSE_PQ` — pure ML-DSA (RFC 9964: ``-48``
+ML-DSA-44, ``-49`` ML-DSA-65, ``-50`` ML-DSA-87, empty context) — into the allow-list and
+accepts the ``AKP`` COSE_Key type (``kty`` 7). Without it ML-DSA is refused with
+:class:`CoseUnsupportedAlgorithm` before any crypto, exactly as before. Not a production
+trust path. The RFC 9964 Appendix A.2 COSE examples (COSE_Key, tagged COSE_Sign1, RFC 9679
+key thumbprint) are pinned in ``tests/test_pq_rfc9964_vectors.py``.
 """
 from __future__ import annotations
 
@@ -25,7 +34,7 @@ from typing import Any
 
 from . import cbor
 from .errors import OpenvcError
-from .keys import UnusablePublicKey, verify_signature
+from .keys import InvalidKey, UnusablePublicKey, verify_signature
 
 __all__ = [
     "CoseError",
@@ -34,6 +43,7 @@ __all__ = [
     "CoseSign1",
     "CoseMac0",
     "COSE_ALG_TO_JOSE",
+    "COSE_ALG_TO_JOSE_PQ",
     "parse_sign1",
     "parse_mac0",
     "verify_sign1",
@@ -55,6 +65,10 @@ _KNOWN_CRIT_LABELS = frozenset({_HDR_ALG, _HDR_X5CHAIN})
 # Deliberately narrow (the mdoc/EUDI profile is ES256; ES384 and EdDSA are the other
 # curves ISO 18013-5 §9.1.3.6 permits). ES512 and RSA are intentionally absent.
 COSE_ALG_TO_JOSE = {-7: "ES256", -35: "ES384", -8: "EdDSA"}
+
+# EXPERIMENTAL (ADR-0010 D4): the RFC 9964 / IANA COSE ML-DSA algorithm values. Merged into
+# the allow-list ONLY by an explicit allow_pq=True; never part of COSE_ALG_TO_JOSE.
+COSE_ALG_TO_JOSE_PQ = {-48: "ML-DSA-44", -49: "ML-DSA-65", -50: "ML-DSA-87"}
 _COSE_HMAC_256 = 5                       # HMAC w/ SHA-256 (COSE_Mac0 DeviceMac)
 
 # COSE_Key (RFC 9052 §7) label/value constants.
@@ -68,6 +82,13 @@ _CRV_P256 = 1
 _CRV_P384 = 2
 _CRV_ED25519 = 6
 _EC2_CRV_TO_JWK = {_CRV_P256: ("P-256", 32), _CRV_P384: ("P-384", 48)}
+# AKP (RFC 9964 / IANA COSE Key Types): kty 7, pub at -1, priv (32-byte seed) at -2, and the
+# common `alg` label 3, REQUIRED in an AKP key because it names the parameter set.
+_KEY_ALG = 3
+_KTY_AKP = 7
+_AKP_PUB = -1
+_AKP_PRIV = -2
+_MLDSA_PUB_BYTES = {"ML-DSA-44": 1312, "ML-DSA-65": 1952, "ML-DSA-87": 2592}
 
 
 class CoseError(OpenvcError):
@@ -84,6 +105,36 @@ class CoseUnsupportedAlgorithm(CoseError):
 
 def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _require_flag(allow_pq: Any) -> None:
+    # A flag that widens the allow-list is exactly True or False: a "false" string from a
+    # configuration file is refused, never read as true (ADR-0010 D1, as VcJwtProofSuite).
+    if type(allow_pq) is not bool:
+        raise CoseError(f"allow_pq must be True or False, got {type(allow_pq).__name__}")
+
+
+def _check_key_binding(jose_alg: str, public_jwk: Any) -> None:
+    """Bind the key type to the allow-listed algorithm before any crypto. An ML-DSA alg
+    needs a public AKP JWK whose own ``alg`` is that same parameter set (RFC 9964: ``alg``
+    is REQUIRED in an AKP key) and no ``priv``; a classical alg never takes an AKP key."""
+    pq = jose_alg in COSE_ALG_TO_JOSE_PQ.values()
+    if not isinstance(public_jwk, dict):
+        if pq:
+            raise CoseError("COSE_Sign1 public key must be a JWK object")
+        return                           # the classical lane keeps its own refusal
+    is_akp = public_jwk.get("kty") == "AKP"
+    if pq:
+        if not is_akp:
+            raise CoseError(f"COSE_Sign1 alg {jose_alg} needs an AKP key, "
+                            f"got kty {public_jwk.get('kty')!r}")
+        if public_jwk.get("alg") != jose_alg:
+            raise CoseError(f"COSE_Sign1 alg {jose_alg} does not match the AKP key's alg "
+                            f"{public_jwk.get('alg')!r} (parameter-set mismatch)")
+        if "priv" in public_jwk:
+            raise CoseError("COSE_Sign1 public AKP key carries a private 'priv' member")
+    elif is_akp:
+        raise CoseError(f"COSE_Sign1 alg {jose_alg} cannot be verified with an AKP key")
 
 
 # --------------------------------------------------------------------------- #
@@ -235,16 +286,27 @@ def verify_sign1(
     public_jwk: dict[str, Any],
     detached_payload: bytes | None = None,
     external_aad: bytes = b"",
+    allow_pq: bool = False,
 ) -> bool:
     """Verify a ``COSE_Sign1`` against *public_jwk*. Pass *detached_payload* when the
     payload field is nil (``DeviceSignature`` over ``DeviceAuthenticationBytes``); for an
     attached payload (``IssuerAuth`` over the MSO) leave it ``None``. The ``alg`` is
-    allow-listed first (raises :class:`CoseUnsupportedAlgorithm`); returns ``True``/``False``."""
-    jose_alg = COSE_ALG_TO_JOSE.get(sign1.alg)
+    allow-listed first (raises :class:`CoseUnsupportedAlgorithm`); returns ``True``/``False``.
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010 D4; exactly ``True`` or ``False``, else
+    :class:`CoseError`) merges :data:`COSE_ALG_TO_JOSE_PQ` into the allow-list. An ML-DSA
+    ``alg`` then needs an ``AKP`` *public_jwk* whose ``alg`` is the same parameter set
+    (checked before any crypto, :class:`CoseError` otherwise); the signature is the raw
+    ML-DSA signature over the ``Sig_structure`` (pure ML-DSA, empty context)."""
+    _require_flag(allow_pq)
+    allowed = {**COSE_ALG_TO_JOSE, **COSE_ALG_TO_JOSE_PQ} if allow_pq else COSE_ALG_TO_JOSE
+    jose_alg = allowed.get(sign1.alg)
     if jose_alg is None:
+        names = "ES256/ES384/EdDSA" + ("/ML-DSA-44/65/87" if allow_pq else "")
         raise CoseUnsupportedAlgorithm(
             f"COSE_Sign1 alg {sign1.alg} is not allow-listed (need one of "
-            f"{sorted(COSE_ALG_TO_JOSE)} = ES256/ES384/EdDSA)")
+            f"{sorted(allowed)} = {names})")
+    _check_key_binding(jose_alg, public_jwk)
     payload = _effective_payload(sign1.payload, detached_payload, "COSE_Sign1")
     tbs = _tbs("Signature1", sign1.protected, external_aad, payload)
     try:
@@ -252,6 +314,11 @@ def verify_sign1(
             alg=jose_alg, public_jwk=public_jwk, signing_input=tbs, signature=sign1.signature)
     except UnusablePublicKey as exc:     # only this refusal; #391 owns the rest of the mapping
         raise CoseError(f"COSE_Sign1 public key is unusable: {exc}") from exc
+    except InvalidKey as exc:
+        if jose_alg not in COSE_ALG_TO_JOSE_PQ.values():
+            raise
+        # the experimental lane is new surface: its key refusals are typed CoseErrors
+        raise CoseError(f"COSE_Sign1 {jose_alg} public key is unusable: {exc}") from exc
 
 
 def verify_mac0(
@@ -290,10 +357,19 @@ def x5chain_ders(sign1: CoseSign1) -> list[bytes]:
     raise CoseMalformed("x5chain must be a certificate bstr or a non-empty array of bstr")
 
 
-def cose_key_to_jwk(cose_key: Any) -> dict[str, Any]:
+def cose_key_to_jwk(cose_key: Any, *, allow_pq: bool = False) -> dict[str, Any]:
     """Convert a ``COSE_Key`` (RFC 9052 §7) map to a public JWK. Supports EC2 (P-256 /
     P-384) and OKP (Ed25519) — the curves :func:`openvc.keys.verify_signature` verifies.
-    Raises :class:`CoseMalformed` on any other key type/curve or a malformed coordinate."""
+    Raises :class:`CoseMalformed` on any other key type/curve or a malformed coordinate.
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010 D4; exactly ``True`` or ``False``) also accepts
+    an ``AKP`` key (``kty`` 7, RFC 9964) and returns ``{"kty": "AKP", "alg": ..., "pub":
+    ...}``. The key must carry ``alg`` (label 3) naming an ML-DSA parameter set (``-48`` /
+    ``-49`` / ``-50``), a ``pub`` (label -1) of exactly that set's length, and no ``priv``
+    (label -2). This converter feeds the mdoc holder-binding trust path (the MSO
+    ``deviceKey``), so the AKP type is gated like the algorithm: without the opt-in an AKP
+    key is refused with :class:`CoseUnsupportedAlgorithm`."""
+    _require_flag(allow_pq)
     if not isinstance(cose_key, dict):
         raise CoseMalformed("COSE_Key must be a CBOR map")
     kty = cose_key.get(_KEY_KTY)
@@ -318,4 +394,26 @@ def cose_key_to_jwk(cose_key: Any) -> dict[str, Any]:
         if not isinstance(x, (bytes, bytearray)) or len(x) != 32:
             raise CoseMalformed("COSE_Key OKP Ed25519 needs a 32-byte x (-2)")
         return {"kty": "OKP", "crv": "Ed25519", "x": _b64url(bytes(x))}
+    if kty == _KTY_AKP and not isinstance(kty, bool):
+        if not allow_pq:
+            raise CoseUnsupportedAlgorithm(
+                "COSE_Key kty 7 (AKP, ML-DSA) is experimental and needs allow_pq=True")
+        return _akp_cose_key_to_jwk(cose_key)
     raise CoseMalformed(f"COSE_Key kty {kty!r} is not EC2 (2) or OKP (1)")
+
+
+def _akp_cose_key_to_jwk(cose_key: dict[Any, Any]) -> dict[str, Any]:
+    alg = cose_key.get(_KEY_ALG)
+    name = (COSE_ALG_TO_JOSE_PQ.get(alg)
+            if isinstance(alg, int) and not isinstance(alg, bool) else None)
+    if name is None:
+        raise CoseMalformed(f"COSE_Key AKP needs an ML-DSA alg (3) of -48/-49/-50, got {alg!r}")
+    if _AKP_PRIV in cose_key:
+        raise CoseMalformed("COSE_Key AKP public key carries a private 'priv' (-2)")
+    pub = cose_key.get(_AKP_PUB)
+    if not isinstance(pub, (bytes, bytearray)):
+        raise CoseMalformed("COSE_Key AKP needs a byte-string pub (-1)")
+    size = _MLDSA_PUB_BYTES[name]
+    if len(pub) != size:
+        raise CoseMalformed(f"COSE_Key AKP {name} pub must be {size} bytes, got {len(pub)}")
+    return {"kty": "AKP", "alg": name, "pub": _b64url(bytes(pub))}

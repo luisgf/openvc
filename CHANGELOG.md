@@ -6,7 +6,96 @@ All notable changes to **openvc** are documented here. The format follows
 
 ## [1.39.0] — unreleased
 
+### Added
+
+- **EXPERIMENTAL post-quantum rollout: ML-DSA across JOSE, COSE / mso_mdoc, X.509, W3C Data
+  Integrity, `did:key` and XAdES trust lists, behind one opt-in**
+  ([ADR-0010](docs/adr/ADR-0010-post-quantum-rollout.md)). ADR-0004 shipped ML-DSA
+  (RFC 9964) for VC-JWT and SD-JWT VC only. It now covers every signature lane whose
+  identifiers a published RFC, the IANA registries or a W3C TR define.
+  - **Opt-in rules.**
+    - Every path is off by default. When it is off, an ML-DSA algorithm, key or
+      cryptosuite is refused **before any crypto**, with the same typed error as before.
+    - Every flag must be exactly `True` or `False` (`type(x) is bool`).
+  - **One switch for the pipeline.**
+    - `VerificationPolicy.allow_pq` (a new add-only field, default `False`) carries the
+      opt-in through `verify_credential` (sync and async), `verify_vp_token` and
+      `verify_encrypted_vp_response`.
+    - It reaches the default resolvers the pipeline builds. Resolvers the caller builds
+      must be constructed with `allow_pq=True` too.
+  - **JOSE (RFC 9964).**
+    - `keys.verify_signature` binds an AKP key to the header `alg`. It refuses a key with a
+      missing or different `alg`, a `priv` member, or a wrong `pub` length.
+    - `jwk_thumbprint` and `canonical_public_jwk` accept AKP, using the §6 members `alg`,
+      `kty`, `pub`.
+    - `VpJwtProofSuite(allow_pq=)` added.
+    - The SD-JWT KB-JWT accepts an AKP `cnf.jwk` bound to the KB-JWT `alg`.
+    - `build_status_list_token` / `verify_status_list_token` gain `allow_pq=`.
+  - **COSE / mso_mdoc (RFC 9964).**
+    - `COSE_ALG_TO_JOSE_PQ` maps `-48/-49/-50` to `ML-DSA-44/65/87`.
+    - `cose_key_to_jwk(allow_pq=)` reads COSE_Key kty 7 (AKP: `pub` -1, `alg` 3).
+    - `verify_sign1`, `verify_device_response` and `verify_issuer_signed` gain `allow_pq=`.
+  - **X.509 (RFC 9881).** `resolve_x5c_key`, `leaf_public_jwk` and the mdoc signer
+    resolvers gain `allow_pq=`. ML-DSA chains are validated by `cryptography`'s
+    `x509.verification`.
+  - **W3C Data Integrity.** New module `openvc.proof.di_mldsa`, with
+    `MldsaJcsProofSuite` and `MldsaRdfcProofSuite`.
+    - Suites: `mldsa44-{jcs,rdfc}-2024` (Quantum-Resistant Cryptosuites FPWD, 2026-06-16)
+      and `mldsa65-{jcs,rdfc}-2024` (Editor's Draft).
+    - Encodings: SHA-256 / SHA-384, applied inside RDFC too; `u` (base64url) proofValue;
+      Multikey 0x1210/0x1211.
+    - All six spec test vectors verify byte for byte.
+  - **DIDs.** `DidKeyResolver(allow_pq=)` decodes the **draft** multicodec codes
+    0x1210–0x1212. The did:web and did:webvh resolvers gain `allow_pq=` for ML-DSA Multikeys.
+  - **XAdES.** `verify_xades_enveloped(allow_pq=)` admits the draft
+    `xmldsig-more#ml-dsa-{44,65,87}` methods (signxml 5.4) with an empty context pinned.
+  - **Not built, and why** (ADR-0010 D9):
+    - PQ JWE: no JOSE ML-KEM or HPKE-PQ identifier exists, registered or proposed.
+    - SLH-DSA: no `cryptography` support, and its COSE values are unassigned.
+    - Composite signatures: only a JOSE/COSE draft.
+  - **Hardening from the independent review.**
+    - **X.509 chains.** Without `allow_pq=True`, `validate_cert_chain`, `resolve_x5c_key`
+      and `resolve_mdoc_signer` refuse an ML-DSA certificate anywhere in the chain
+      (leaf, intermediate or anchor) before any path validation runs.
+    - **Proof dates.** The ML-DSA DI suites require `created` / `expires` to be strict
+      XSD 1.1 `dateTime` values (FPWD §3.1.2).
+    - **AKP keys.** An over-long AKP `pub` is refused before it is decoded.
+      `MLDSASigningKey.from_jwk` refuses a `pub` that does not match the seed.
+    - **OpenID4VCI.** An attested AKP key whose `alg` is an array or object now fails with
+      `ClaimsInvalid`, not a bare `TypeError`.
+    - **Conformance vectors.** The RFC 9964 Appendix A vectors (JOSE and COSE, all three
+      parameter sets) are pinned as fixtures.
+  - **New `MdocUnsupportedAlgorithm`** (a subclass of `MdocSignatureInvalid`, so existing
+    `except` clauses still catch it). It is raised for an IssuerAuth `alg` outside the
+    allow-list. Before, the generic "could not be checked" error was raised.
+  - Tests: `tests/test_pq_*.py`. CI now fails if the `[pq]` extra does not give a working
+    ML-DSA backend, so PQ tests can no longer skip silently.
+
+### Changed
+
+- **The `[pq]` extra now needs `cryptography>=50`** (it was `>=48`). That release brings
+  `x509.verification` with ML-DSA (RFC 9881).
+- **The `[trustlist]` extra now needs `signxml>=5.4.0`** (it was `>=5.2.0`), for ML-DSA
+  XML signatures.
+- The core floor is unchanged: `cryptography>=45` plus `pyjwt`.
+
 ### Security
+
+- **`keys.verify_signature` now binds an ML-DSA key to the token: the JWK must be
+  `kty: "AKP"` and carry an `alg` equal to the token's `alg`, with no `priv`, before any
+  signature check (EXPERIMENTAL ML-DSA lane, opt-in only).**
+  - **The bug.** Up to 1.38.1 the ML-DSA branch read only `pub`. It accepted, as
+    `True`, a valid signature over a JWK with `kty: "OKP"` or `"EC"`, with no `kty`, with
+    no `alg`, with `alg: "ML-DSA-44"` under an `ML-DSA-65` token, or with the private
+    `priv` seed.
+  - **Why it matters.** RFC 9964 makes `kty: "AKP"` and a REQUIRED `alg` part of the
+    key's identity, so a key published for one algorithm could be used under another.
+  - **Exposure.** Only callers that opted in to ML-DSA (`allow_pq=True`) were reachable.
+    The default allow-list rejects `ML-DSA-*` before this function.
+  - **The fix.** Every case above is now a typed `InvalidKey`, as is a `pub` of the wrong
+    length for the parameter set.
+  - **Credit.** Reported externally.
+  - **Tests.** `test_pq_jose_p1.py::test_verify_signature_binds_akp_kty_and_alg_to_the_token_alg`.
 
 - **did:key: the identifier is now decoded by the bounded `openvc.multibase` codec — base58
   input of at most 4 096 characters, a multicodec varint of at most 9 bytes — so an oversized

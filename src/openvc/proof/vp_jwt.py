@@ -9,7 +9,8 @@ verifier (``aud``) and a one-time challenge (``nonce``) so it cannot be replayed
     verifier-> verify(vp, ..., audience, nonce)                 (holder sig + aud/nonce
                                                                  + every embedded VC)
 
-Verification checks the holder signature (allow-listed ``{ES256, ES384, EdDSA, Ed25519}``), the
+Verification checks the holder signature (allow-listed ``{ES256, ES384, EdDSA, Ed25519}``,
+plus the **EXPERIMENTAL** ML-DSA set only when the suite is built with ``allow_pq=True``), the
 temporal claims, ``aud`` and ``nonce``, then **verifies each embedded credential
 through the generic pipeline** (:func:`openvc.verify.verify_credential`) — so a VP
 is only accepted when the holder is authentic *and* every credential in it is.
@@ -34,8 +35,10 @@ from ._verify_common import (
     reject_unknown_crit,
     safe_repr,
 )
+from .errors import ProofError
 from .vc_jwt import (
     ALLOWED_ALGS,
+    ALLOWED_ALGS_PQ,
     ClaimsInvalid,
     MalformedToken,
     SigningKey,
@@ -58,10 +61,26 @@ class VerifiedPresentation:
 
 
 class VpJwtProofSuite:
-    """Sign and verify VP-JWT holder presentations."""
+    """Sign and verify VP-JWT holder presentations.
 
-    def __init__(self, *, leeway_s: int = DEFAULT_LEEWAY_S) -> None:
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010 D3, default ``False``) adds the ML-DSA algorithms
+    (``ML-DSA-44`` / ``-65`` / ``-87``, RFC 9964) to this suite's allow-list, for signing with
+    an :class:`~openvc.keys.MLDSASigningKey` and for verifying a holder ``AKP`` key — not a
+    production trust path. Off, an ML-DSA presentation is rejected at the allow-list, before
+    any key is resolved or any crypto runs. It must be exactly ``True`` or ``False``: a string
+    such as ``"false"`` from a configuration file is refused (``ProofError``), as in
+    :class:`~openvc.proof.vc_jwt.VcJwtProofSuite`. The holder signature is verified by
+    :func:`openvc.keys.verify_signature`, which binds an AKP key to the header ``alg``.
+    """
+
+    def __init__(self, *, leeway_s: int = DEFAULT_LEEWAY_S, allow_pq: bool = False) -> None:
         self._leeway = leeway_seconds(leeway_s)       # fail closed, up front (0..MAX_LEEWAY_S)
+        # Exactly True or exactly False (type(), never isinstance() or truthiness): the
+        # string "false" from a config must not switch the opt-in on. Same rule as VC-JWT.
+        if type(allow_pq) is not bool:
+            raise ProofError(f"allow_pq must be True or False, got {type(allow_pq).__name__}")
+        self._algs = ALLOWED_ALGS | ALLOWED_ALGS_PQ if allow_pq else ALLOWED_ALGS
+        self._allow_pq = allow_pq
 
     # -- untrusted inspection --------------------------------------------- #
 
@@ -95,7 +114,9 @@ class VpJwtProofSuite:
         expires_in_s: int | None = None,
     ) -> str:
         """Wrap *credentials* (VC-JWT / SD-JWT strings, or Data Integrity dicts) in a
-        VP-JWT signed by *holder_key*, bound to *audience* and *nonce*."""
+        VP-JWT signed by *holder_key*, bound to *audience* and *nonce*. The key's ``alg``
+        is allow-listed before signing (``UnsupportedAlgorithm``); an ML-DSA key needs a
+        suite built with ``allow_pq=True`` (EXPERIMENTAL)."""
         now = int(time.time())
         holder_id = holder or holder_key.kid.split("#", 1)[0]
         vp = {
@@ -111,7 +132,7 @@ class VpJwtProofSuite:
         if expires_in_s is not None:
             payload["exp"] = now + expires_in_s
         header = {"alg": holder_key.alg, "typ": "JWT", "kid": holder_key.kid}
-        return sign_compact(header, payload, signing_key=holder_key)
+        return sign_compact(header, payload, signing_key=holder_key, allowed_algs=self._algs)
 
     # -- verification ------------------------------------------------------ #
 
@@ -178,7 +199,7 @@ class VpJwtProofSuite:
         # signature path.
         header_peek, payload_peek, _, _ = parse_compact(vp_jwt)
         alg = header_peek.get("alg")
-        if not isinstance(alg, str) or alg not in ALLOWED_ALGS:
+        if not isinstance(alg, str) or alg not in self._algs:
             raise UnsupportedAlgorithm(f"algorithm {safe_repr(alg)} is not permitted")
         reject_unknown_crit(header_peek)
         _reject_sd_jwt_typ(header_peek)
@@ -189,12 +210,13 @@ class VpJwtProofSuite:
         # pinned: default it like verify_credential does (batch_resolvers needs one)
         if resolver is None:
             from ..verify import default_resolver
-            resolver = default_resolver()
+            resolver = default_resolver(allow_pq=self._allow_pq)
 
         pinned = holder_key_jwk is not None
         if holder_key_jwk is None:
             holder_key_jwk = self._resolve_holder_key(header_peek, payload_peek, resolver)
-        header, claims = verify_compact(vp_jwt, public_key_jwk=holder_key_jwk)
+        header, claims = verify_compact(
+            vp_jwt, public_key_jwk=holder_key_jwk, allowed_algs=self._algs)
 
         self._check_temporal(claims)
         self._check_audience(claims.get("aud"), audience)

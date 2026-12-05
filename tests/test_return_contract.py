@@ -40,7 +40,7 @@ CONTRACT = {
                          "require_status", "require_schema", "now",
                          "require_status_issuer_binding", "status_issuer_allowlist",
                          "require_not_expired", "require_not_revoked",
-                         "kb_max_age_s"],
+                         "kb_max_age_s", "allow_pq"],
     VerifiedCredential: ["credential", "issuer", "subject", "claims", "expired"],
     VerifiedDataIntegrity: ["credential", "issuer", "subject", "proof", "expired"],
     VerifiedSdCredential: ["credential", "issuer", "subject", "proof", "expired"],

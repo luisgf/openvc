@@ -624,7 +624,7 @@ def test_canonical_public_jwk_refuses_an_off_curve_point():
     ({"kty": "EC", "crv": "C" * 33, "x": "a", "y": "b"}, "crv=str: EC P-256"),
     ({"kty": "RSA", "n": "AQAB", "e": "AQAB"}, "no canonical public form"),
     ({"kty": "oct", "k": "AQAB"}, "no canonical public form"),
-    ({"kty": "AKP", "alg": "ML-DSA-65", "pub": "AA"}, "unsupported JWK kty 'AKP'"),
+    ({"kty": "AKP", "alg": "ML-DSA-65", "pub": "AA"}, "must decode to 1952 bytes"),
     ({"kty": 5}, "no string 'kty'"),
     ({}, "no string 'kty'"),
 ])

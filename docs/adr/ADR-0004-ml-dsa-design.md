@@ -1,6 +1,6 @@
 # ADR-0004 — ML-DSA (RFC 9964): post-quantum VC-JWT / SD-JWT VC behind SigningKey
 
-**Status:** Accepted (design). Implementation deferred to
+**Status:** Accepted (design). D8 (Data Integrity out) superseded by [ADR-0010](ADR-0010-post-quantum-rollout.md) D6. Implementation deferred to
 [#72](https://github.com/luisgf/openvc/issues/72) as an explicitly-experimental opt-in.
 **Date:** 2026-07-09
 **Context owner:** `openvc.keys` + `openvc.proof.vc_jwt` (the JOSE signing/verify path)

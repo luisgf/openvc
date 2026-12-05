@@ -31,6 +31,16 @@ This verifies the **cryptographic** authenticity of the enveloped signature (the
 essential XML-DSig core of a TL's XAdES signature). Deeper XAdES qualifying-property
 checks (the ``SigningCertificate`` property, signing time, policy) are a possible
 future hardening; the caller may inject its own stricter ``verify_signature``.
+
+**ML-DSA (EXPERIMENTAL, opt-in, ADR-0010 D8).** ``allow_pq=True`` adds pure ML-DSA-44/65/87
+(``signxml`` >= 5.4 ``SignatureMethod.ML_DSA_*``) to the pinned algorithm profile. Their
+``SignatureMethod`` URIs (``http://www.w3.org/2026/08/xmldsig-more#ml-dsa-{44,65,87}``,
+draft-eastlake-rfc9231bis-xmlsec-uris) are a **draft** and may change, so the default stays
+off and an ML-DSA-signed list is rejected unless opted in. With the opt-in, the ML-DSA
+signature context is pinned to the empty string (pure ML-DSA as ETSI TS 119 312 recommends
+for AdES). :func:`~openvc.trustlist.walk_lotl` / :func:`~openvc.trustlist.consume_trust_list`
+take the verifier as an injected callback, so opt in there with
+``functools.partial(verify_xades_enveloped, allow_pq=True)``.
 """
 from __future__ import annotations
 
@@ -100,6 +110,7 @@ def verify_xades_enveloped(
     signer_certs: Sequence[Any],
     *,
     max_bytes: int = DEFAULT_MAX_BYTES,
+    allow_pq: bool = False,
 ) -> None:
     """Verify a Trusted List's enveloped XAdES / XML-DSig signature against
     *signer_certs*, returning ``None`` on success and raising on any failure — the
@@ -113,7 +124,14 @@ def verify_xades_enveloped(
     Raises :class:`TrustListSignatureError` on a bad/absent signature, tampered
     content, a DTD-bearing document, oversize input, unexpected signed references,
     or no matching signer; :class:`TrustListSignatureBackendUnavailable` if the
-    ``[trustlist]`` extra (``signxml``) is not installed."""
+    ``[trustlist]`` extra (``signxml``) is not installed.
+
+    *allow_pq* (**EXPERIMENTAL**, default ``False``) additionally accepts pure ML-DSA-44/65/87
+    signatures (draft XML-DSig URIs, empty context only). It must be a real ``bool``; anything
+    else raises :class:`TrustListSignatureError`. Every other check is identical."""
+    if type(allow_pq) is not bool:
+        raise TrustListSignatureError(
+            f"allow_pq must be a bool, got {type(allow_pq).__name__}")
     try:
         from cryptography.hazmat.primitives.serialization import Encoding
         from lxml import etree
@@ -138,16 +156,30 @@ def verify_xades_enveloped(
     # document plus its own SignedProperties (the hard 1-reference pin shipped in v1.20.0
     # rejected the actual EU LOTL). Reference coverage is enforced structurally below in
     # _check_signed_references, which keeps the anti-wrapping posture.
+    signature_methods = {
+        SignatureMethod.RSA_SHA256, SignatureMethod.RSA_SHA384, SignatureMethod.RSA_SHA512,
+        SignatureMethod.ECDSA_SHA256, SignatureMethod.ECDSA_SHA384,
+        SignatureMethod.ECDSA_SHA512, SignatureMethod.SHA256_RSA_MGF1,
+        SignatureMethod.SHA384_RSA_MGF1, SignatureMethod.SHA512_RSA_MGF1,
+    }
+    extra: dict[str, Any] = {}
+    if allow_pq:
+        # EXPERIMENTAL (ADR-0010 D8): pure ML-DSA under the draft xmldsig-more 2026 URIs.
+        # signxml checks the method against this allow-list before any crypto.
+        mldsa_methods = [getattr(SignatureMethod, n, None)
+                         for n in ("ML_DSA_44", "ML_DSA_65", "ML_DSA_87")]
+        if any(m is None for m in mldsa_methods):
+            raise TrustListSignatureBackendUnavailable(
+                "ML-DSA XAdES verification needs signxml >= 5.4.0: "
+                "pip install -U openvc-core[trustlist]")
+        signature_methods.update(m for m in mldsa_methods if m is not None)
+        extra["signature_context"] = b""    # pure ML-DSA: an empty context only
     config = SignatureConfiguration(
-        signature_methods=frozenset({
-            SignatureMethod.RSA_SHA256, SignatureMethod.RSA_SHA384, SignatureMethod.RSA_SHA512,
-            SignatureMethod.ECDSA_SHA256, SignatureMethod.ECDSA_SHA384,
-            SignatureMethod.ECDSA_SHA512, SignatureMethod.SHA256_RSA_MGF1,
-            SignatureMethod.SHA384_RSA_MGF1, SignatureMethod.SHA512_RSA_MGF1,
-        }),
+        signature_methods=frozenset(signature_methods),
         digest_algorithms=frozenset({
             DigestAlgorithm.SHA256, DigestAlgorithm.SHA384, DigestAlgorithm.SHA512}),
         expect_references=True,     # count/coverage enforced in _check_signed_references
+        **extra,
     )
 
     if not isinstance(xml, (bytes, bytearray)):

@@ -91,6 +91,12 @@ jobs:
             python -c "import jwt, sys; sys.exit(0 if jwt.__version__ == sys.argv[1] else 'expected PyJWT ' + sys.argv[1])" "${{ matrix.pyjwt }}"
           fi
 
+      # The [pq] extra (in `all`) must actually give ML-DSA, or every post-quantum test
+      # skips silently (ADR-0010): fail the job if the wheel's OpenSSL lacks it.
+      - name: Require post-quantum backend (ML-DSA)
+        run: |
+          python -c "import cryptography, sys; from openvc.keys import mldsa_available; print('cryptography', cryptography.__version__); sys.exit(0 if mldsa_available() else 'ML-DSA unavailable: PQ tests would skip')"
+
       - name: Lint (flake8)
         run: flake8 src tests
 

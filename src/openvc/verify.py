@@ -114,6 +114,28 @@ _CRYPTOSUITE_FORMAT = {
     "ecdsa-rdfc-2019": FORMAT_DI_ECDSA_RDFC,
 }
 
+# EXPERIMENTAL post-quantum Data Integrity formats (ADR-0010 D6, W3C Quantum-Resistant
+# Cryptosuites, a draft). Detected only under ``VerificationPolicy(allow_pq=True)``: with
+# the default policy an ``mldsa*`` cryptosuite is the same UnknownCredentialFormat as any
+# other unsupported one. The names are spelled out here (not imported from
+# openvc.proof.di_mldsa) so importing the pipeline stays light; a test pins them equal
+# to ``di_mldsa.MLDSA_CRYPTOSUITES``.
+FORMAT_DI_MLDSA44_RDFC = "data-integrity:mldsa44-rdfc-2024"
+FORMAT_DI_MLDSA44_JCS = "data-integrity:mldsa44-jcs-2024"
+FORMAT_DI_MLDSA65_RDFC = "data-integrity:mldsa65-rdfc-2024"
+FORMAT_DI_MLDSA65_JCS = "data-integrity:mldsa65-jcs-2024"
+
+_PQ_CRYPTOSUITE_FORMAT = {
+    "mldsa44-rdfc-2024": FORMAT_DI_MLDSA44_RDFC,
+    "mldsa44-jcs-2024": FORMAT_DI_MLDSA44_JCS,
+    "mldsa65-rdfc-2024": FORMAT_DI_MLDSA65_RDFC,
+    "mldsa65-jcs-2024": FORMAT_DI_MLDSA65_JCS,
+}
+_PQ_DI_JCS_FORMATS = frozenset({FORMAT_DI_MLDSA44_JCS, FORMAT_DI_MLDSA65_JCS})
+_PQ_DI_RDFC_FORMATS = frozenset({FORMAT_DI_MLDSA44_RDFC, FORMAT_DI_MLDSA65_RDFC})
+# The Data Integrity formats canonicalized with RFC 8785 JCS (no JSON-LD, no extra_contexts).
+_JCS_DI_FORMATS = frozenset({FORMAT_DI_EDDSA_JCS, FORMAT_DI_ECDSA_JCS}) | _PQ_DI_JCS_FORMATS
+
 
 # --------------------------------------------------------------------------- #
 # Errors
@@ -180,7 +202,19 @@ class VerificationPolicy:
     whole number of seconds from 0 to ``MAX_LEEWAY_S`` (86 400, one day). A float
     (``60.5``, ``NaN``, ``Infinity``), a negative, a ``bool``, a string, ``None`` or
     anything wider raises :class:`InvalidPolicy` when the policy is built; to verify as
-    of another date, pin ``now``. ``kb_max_age_s`` must be a non-negative ``int``."""
+    of another date, pin ``now``. ``kb_max_age_s`` must be a non-negative ``int``.
+
+    ``allow_pq`` (**EXPERIMENTAL**, ADR-0010, default ``False``) opts every lane into the
+    post-quantum ML-DSA identifiers: ``ML-DSA-44/65/87`` (RFC 9964) on VC-JWT, SD-JWT VC
+    (issuer JWT and KB-JWT), an ``x5c`` ML-DSA leaf (RFC 9881), and the draft W3C
+    ``mldsa44-*`` / ``mldsa65-*`` Data Integrity cryptosuites. It is not a production trust
+    path: the DI suites and the ``did:key`` code points are drafts. It must be exactly
+    ``True`` or ``False`` (else :class:`InvalidPolicy`). It also opts in the default DID
+    resolver the pipeline builds when none is passed; a resolver you construct yourself
+    (``DidKeyResolver`` / ``DidWebResolver`` / ``DidWebvhResolver``, or the status-list
+    resolvers of :mod:`openvc.resolvers`) keeps its own ``allow_pq``, which you set.
+    With it off an ML-DSA credential fails exactly as before: an ``mldsa*`` cryptosuite is
+    :class:`UnknownCredentialFormat`, an ML-DSA JOSE ``alg`` is ``UnsupportedAlgorithm``."""
     leeway_s: int = DEFAULT_LEEWAY_S
     expected_types: Sequence[str] | None = None
     expected_vct: str | None = None
@@ -206,10 +240,16 @@ class VerificationPolicy:
     # 5.5). Any KB-JWT present is held to it. To re-verify an archived one, pin `now`
     # to the receipt time your system recorded — never a value read from the token.
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S
+    # EXPERIMENTAL post-quantum opt-in (ADR-0010); see the class docstring. Add-only, last.
+    allow_pq: bool = False
 
     def __post_init__(self) -> None:
         leeway_seconds(self.leeway_s, error=InvalidPolicy)
         non_negative_seconds(self.kb_max_age_s, name="kb_max_age_s", error=InvalidPolicy)
+        # type(), never truthiness: the string "false" from a config must not opt in
+        if type(self.allow_pq) is not bool:
+            raise InvalidPolicy(
+                f"allow_pq must be True or False, got {type(self.allow_pq).__name__}")
 
 
 @dataclass(frozen=True)
@@ -242,7 +282,8 @@ def _schema_inner_policy(policy: VerificationPolicy) -> VerificationPolicy:
     and the schema VC is a trust input it depends on — like a status-list credential
     (verified by the blessed resolvers under the default policy) or an ``x5c`` chain.
     An expired or revoked schema VC fails under every policy; nothing on the result
-    could otherwise tell the caller the schema came from a lapsed authority."""
+    could otherwise tell the caller the schema came from a lapsed authority. ``allow_pq``
+    is kept: it widens the algorithm allow-list, it waives no check."""
     return VerificationPolicy(
         leeway_s=policy.leeway_s,
         require_status=policy.require_status,
@@ -250,6 +291,7 @@ def _schema_inner_policy(policy: VerificationPolicy) -> VerificationPolicy:
         require_status_issuer_binding=policy.require_status_issuer_binding,
         status_issuer_allowlist=policy.status_issuer_allowlist,
         kb_max_age_s=policy.kb_max_age_s,
+        allow_pq=policy.allow_pq,
     )
 
 
@@ -272,27 +314,35 @@ class BatchResult:
 # Default resolver
 # --------------------------------------------------------------------------- #
 
-def default_resolver() -> "DidResolverRegistry":
+def default_resolver(*, allow_pq: bool = False) -> "DidResolverRegistry":
     """A :class:`DidResolverRegistry` with the offline ``did:key`` and ``did:jwk``
     resolvers and the SSRF-guarded ``did:web`` and ``did:webvh`` resolvers — the
     pipeline's default when none is passed. (``did:web`` / ``did:webvh`` only reach the
-    network when such a DID is resolved.)"""
+    network when such a DID is resolved.)
+
+    *allow_pq* (**EXPERIMENTAL**, ADR-0010) is handed to the ``did:key``, ``did:web`` and
+    ``did:webvh`` resolvers, so they decode an ML-DSA key (DRAFT multicodec). The pipeline
+    passes ``policy.allow_pq`` here when it builds the default itself."""
     from .did.base import DidResolverRegistry
     from .did.did_jwk import DidJwkResolver
     from .did.did_key import DidKeyResolver
     from .fetch import default_did_web_resolver, default_did_webvh_resolver
     return DidResolverRegistry(
-        [DidKeyResolver(), DidJwkResolver(),
-         default_did_web_resolver(), default_did_webvh_resolver()])
+        [DidKeyResolver(allow_pq=allow_pq), DidJwkResolver(),
+         default_did_web_resolver(allow_pq=allow_pq),
+         default_did_webvh_resolver(allow_pq=allow_pq)])
 
 
 # --------------------------------------------------------------------------- #
 # Format detection
 # --------------------------------------------------------------------------- #
 
-def detect_format(credential: Any) -> str:
+def detect_format(credential: Any, *, allow_pq: bool = False) -> str:
     """Classify *credential* into one of the ``FORMAT_*`` tags. Raises
-    :class:`UnknownCredentialFormat` if it matches nothing."""
+    :class:`UnknownCredentialFormat` if it matches nothing.
+
+    *allow_pq* (**EXPERIMENTAL**) also recognises the ``mldsa44-*`` / ``mldsa65-*`` Data
+    Integrity cryptosuites; without it they are unsupported, as before."""
     if isinstance(credential, str):
         if "~" in credential:
             return FORMAT_SD_JWT_VC              # SD-JWT: issuer-jwt ~ disclosures ~ kb
@@ -313,6 +363,8 @@ def detect_format(credential: Any) -> str:
         if isinstance(proof, dict):
             cryptosuite = proof.get("cryptosuite")
             fmt = _CRYPTOSUITE_FORMAT.get(cryptosuite) if isinstance(cryptosuite, str) else None
+            if fmt is None and allow_pq is True and isinstance(cryptosuite, str):
+                fmt = _PQ_CRYPTOSUITE_FORMAT.get(cryptosuite)
             if fmt is None:
                 # name a non-str by its type: repr() of a deeply nested one raises a
                 # bare RecursionError
@@ -401,10 +453,11 @@ def verify_credential(
     resolver opts out of the guard.
     """
     policy = policy or VerificationPolicy()
-    resolver = resolver if resolver is not None else default_resolver()
+    resolver = (resolver if resolver is not None
+                else default_resolver(allow_pq=policy.allow_pq))
 
     _reject_deep_credential(credential)
-    fmt = detect_format(credential)
+    fmt = detect_format(credential, allow_pq=policy.allow_pq)
     logger.debug("verify: format=%s", fmt)
     with span("openvc.verify_credential", format=fmt):
         try:
@@ -551,7 +604,8 @@ def verify_many(
     issuer / status list resolved once), not parallelism; distinct issuers are still
     resolved one at a time.
     """
-    resolver = resolver if resolver is not None else default_resolver()
+    if resolver is None:
+        resolver = default_resolver(allow_pq=(policy or VerificationPolicy()).allow_pq)
     shared = batch_resolvers(
         resolver,
         resolve_status_list=resolve_status_list,
@@ -583,12 +637,12 @@ def _verify_vc_jwt(token: str, policy: VerificationPolicy, resolver: Any,
                    x5c_trust_anchors: Any, verify_inner: Any) -> VerificationResult:
     from .proof.vc_jwt import VcJwtProofSuite
 
-    suite = VcJwtProofSuite(leeway_s=policy.leeway_s)
+    suite = VcJwtProofSuite(leeway_s=policy.leeway_s, allow_pq=policy.allow_pq)
     iss, kid = suite.peek_issuer(token)
     jwk = _resolve_jose_key_with_x5c(
         token, iss, kid, sd_jwt=False, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
-        x5c_trust_anchors=x5c_trust_anchors, now=policy.now)
+        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
     verified = suite.verify(
         token, public_key_jwk=jwk, audience=policy.audience,
         check_temporal=policy.require_not_expired)
@@ -613,12 +667,12 @@ def _verify_sd_jwt(sd_jwt: str, policy: VerificationPolicy, resolver: Any,
                    kb_binding: tuple[str, str] | None = None) -> VerificationResult:
     from .proof.sd_jwt import SdJwtVcProofSuite
 
-    suite = SdJwtVcProofSuite(leeway_s=policy.leeway_s)
+    suite = SdJwtVcProofSuite(leeway_s=policy.leeway_s, allow_pq=policy.allow_pq)
     iss, kid = suite.peek_issuer(sd_jwt)
     jwk = _resolve_jose_key_with_x5c(
         sd_jwt, iss, kid, sd_jwt=True, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
-        x5c_trust_anchors=x5c_trust_anchors, now=policy.now)
+        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
     # Nested in a presentation, the KB-JWT is held to that presentation's audience +
     # nonce, overriding the policy's: key_bound=True must never vouch for a holder proof
     # made for another verifier or transaction (RFC 9901 §7.3 step 5.6). It is scoped to
@@ -657,26 +711,12 @@ def _verify_data_integrity(
     resolve_status_list: Any, resolve_status_list_token: Any,
     resolve_credential_schema: Any, extra_contexts: Any, verify_inner: Any,
 ) -> VerificationResult:
-    if fmt == FORMAT_DI_ECDSA_SD:
-        from .proof.ecdsa_sd import EcdsaSdProofSuite
-        suite: Any = EcdsaSdProofSuite(leeway_s=policy.leeway_s)
-    elif fmt == FORMAT_DI_EDDSA_JCS:
-        from .proof.di_jcs import EddsaJcsProofSuite
-        suite = EddsaJcsProofSuite(leeway_s=policy.leeway_s)
-    elif fmt == FORMAT_DI_ECDSA_JCS:
-        from .proof.di_jcs import EcdsaJcsProofSuite
-        suite = EcdsaJcsProofSuite(leeway_s=policy.leeway_s)
-    elif fmt == FORMAT_DI_ECDSA_RDFC:
-        from .proof.di_ecdsa_rdfc import EcdsaRdfcProofSuite
-        suite = EcdsaRdfcProofSuite(leeway_s=policy.leeway_s)
-    else:
-        from .proof.data_integrity import DataIntegrityProofSuite
-        suite = DataIntegrityProofSuite(leeway_s=policy.leeway_s)
+    suite = _di_suite(fmt, policy)
 
     # The JCS suites canonicalize with RFC 8785 (no JSON-LD term resolution), so —
     # unlike the RDF suites — they take no extra_contexts.
     with verification_budget():            # the suite and the types check share one budget
-        if fmt in (FORMAT_DI_EDDSA_JCS, FORMAT_DI_ECDSA_JCS):
+        if fmt in _JCS_DI_FORMATS:
             verified = suite.verify(
                 doc, resolver=resolver, expected_proof_purpose=policy.proof_purpose,
                 now=policy.now, check_temporal=policy.require_not_expired)
@@ -700,15 +740,44 @@ def _verify_data_integrity(
         expired=verified.expired)
 
 
+def _di_suite(fmt: str, policy: VerificationPolicy) -> Any:
+    """The Data Integrity suite for *fmt* (shared by the sync and async pipelines). An
+    ML-DSA format is reachable only through ``detect_format(..., allow_pq=True)``, and
+    its suite is built with the policy's flag, so it refuses again if that is off."""
+    if fmt in _PQ_DI_JCS_FORMATS:
+        from .proof.di_mldsa import MldsaJcsProofSuite
+        return MldsaJcsProofSuite(leeway_s=policy.leeway_s, allow_pq=policy.allow_pq)
+    if fmt in _PQ_DI_RDFC_FORMATS:
+        from .proof.di_mldsa import MldsaRdfcProofSuite
+        return MldsaRdfcProofSuite(leeway_s=policy.leeway_s, allow_pq=policy.allow_pq)
+    if fmt == FORMAT_DI_ECDSA_SD:
+        from .proof.ecdsa_sd import EcdsaSdProofSuite
+        suite: Any = EcdsaSdProofSuite(leeway_s=policy.leeway_s)
+    elif fmt == FORMAT_DI_EDDSA_JCS:
+        from .proof.di_jcs import EddsaJcsProofSuite
+        suite = EddsaJcsProofSuite(leeway_s=policy.leeway_s)
+    elif fmt == FORMAT_DI_ECDSA_JCS:
+        from .proof.di_jcs import EcdsaJcsProofSuite
+        suite = EcdsaJcsProofSuite(leeway_s=policy.leeway_s)
+    elif fmt == FORMAT_DI_ECDSA_RDFC:
+        from .proof.di_ecdsa_rdfc import EcdsaRdfcProofSuite
+        suite = EcdsaRdfcProofSuite(leeway_s=policy.leeway_s)
+    else:
+        from .proof.data_integrity import DataIntegrityProofSuite
+        suite = DataIntegrityProofSuite(leeway_s=policy.leeway_s)
+    return suite
+
+
 # -- shared helpers --------------------------------------------------------- #
 
 def _resolve_jose_key_with_x5c(
     token: str, iss: str, kid: str | None, *, sd_jwt: bool, resolver: Any,
-    jwt_vc_issuer_fetch: Any, x5c_trust_anchors: Any, now: Any,
+    jwt_vc_issuer_fetch: Any, x5c_trust_anchors: Any, now: Any, allow_pq: bool = False,
 ) -> dict[str, Any]:
     """Prefer an X.509 ``x5c`` header (validated to *x5c_trust_anchors* and bound to
     *iss*) when the caller opted into it and the token carries one; otherwise resolve
-    the key from the issuer (DID registry or https well-known)."""
+    the key from the issuer (DID registry or https well-known). *allow_pq*
+    (EXPERIMENTAL) accepts an ML-DSA leaf."""
     if x5c_trust_anchors is not None:
         from .proof._jws import parse_compact
         jws = token.split("~", 1)[0] if sd_jwt else token
@@ -717,7 +786,8 @@ def _resolve_jose_key_with_x5c(
         if x5c:
             from .x5c import X5cError, resolve_x5c_key
             try:
-                return resolve_x5c_key(x5c, iss, trust_anchors=x5c_trust_anchors, now=now)
+                return resolve_x5c_key(x5c, iss, trust_anchors=x5c_trust_anchors, now=now,
+                                       allow_pq=allow_pq)
             except X5cError as exc:
                 raise KeyResolutionFailed(
                     f"x5c key resolution failed for issuer {safe_repr(iss)}: {exc}") from exc
@@ -796,7 +866,8 @@ def _check_types(credential: dict[str, Any], expected: Sequence[str] | None) -> 
 
 
 # The Data Integrity formats whose proof covers the RDF dataset, not the JSON.
-_RDF_DI_FORMATS = frozenset({FORMAT_DI_EDDSA, FORMAT_DI_ECDSA_RDFC, FORMAT_DI_ECDSA_SD})
+_RDF_DI_FORMATS = frozenset({FORMAT_DI_EDDSA, FORMAT_DI_ECDSA_RDFC, FORMAT_DI_ECDSA_SD}
+                            | _PQ_DI_RDFC_FORMATS)
 
 
 def _check_di_types(credential: dict[str, Any], expected: Sequence[str] | None, fmt: str,
