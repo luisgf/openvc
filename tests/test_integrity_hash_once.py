@@ -40,6 +40,11 @@ def _wrong(alg):
     return _sri(alg, b"another document")
 
 
+def _many(alg):
+    """Options of other documents, no two alike: a repeated one could be compared once."""
+    return " ".join(_sri(alg, b"%d" % n) for n in range(MANY))
+
+
 def _credential(value):
     return {"credentialSchema": {"id": URL, "type": "JsonSchema", "digestSRI": value}}
 
@@ -97,7 +102,7 @@ def hashed(monkeypatch):
 @pytest.mark.parametrize("alg", ["sha256", "sha384", "sha512"])
 def test_many_options_cost_one_hash(way, error, alg, hashed):
     with pytest.raises(error, match="does not match its digestSRI") as caught:
-        way(" ".join([_wrong(alg)] * MANY))
+        way(_many(alg))
     assert caught.type is error
     assert hashed == [alg]
 
@@ -106,8 +111,7 @@ def test_many_options_cost_one_hash(way, error, alg, hashed):
 def test_the_right_option_after_many_others_costs_one_hash(way, error, hashed):
     if way in SCHEMA_WAYS:
         pytest.importorskip("jsonschema")            # accepted, so the schema is then applied
-    way(" ".join([_wrong("sha256")] * MANY + [_wrong("sha512")] * MANY
-                 + [_sri("sha512")] + [_wrong("sha384")] * MANY))
+    way(f"{_many('sha256')} {_many('sha512')} {_sri('sha512')} {_many('sha384')}")
     assert hashed == ["sha512"]                      # the weaker ones are never computed
 
 
@@ -121,6 +125,7 @@ def test_the_right_option_after_many_others_costs_one_hash(way, error, hashed):
     _sri("sha512"),
     f"{_sri('sha512')} {_wrong('sha512')}",
     f"{_wrong('sha512')} {_sri('sha512')}",
+    f"sha512-AAAA {_sri('sha512')}",                          # one of another length is just wrong
     f"{_wrong('sha256')} {_wrong('sha384')} {_sri('sha512')}",
     f"{_sri('sha384')} {_wrong('sha256')}",
     f"sha512 sha512- sha512-A md5-AAAA {_sri('sha384')}",     # what cannot be read is skipped
@@ -134,6 +139,7 @@ def test_one_right_option_of_the_strongest_algorithm_is_enough(value):
     f"{_sri('sha256')} {_wrong('sha512')}",                   # a weaker one never counts
     f"{_wrong('sha512')} {_sri('sha384')} {_sri('sha256')}",
     f"{_sri('sha256')} {_wrong('sha384')}",
+    f"{_sri('sha256')} sha512-AAAA",                          # nor beside one of another length
     "sha512-" + _sri("sha256").partition("-")[2],             # the digest of another algorithm
     "sha256-" + _sri("sha512").partition("-")[2],
     f"sha256-{_sri('sha512').partition('-')[2]} {_wrong('sha512')}",
@@ -165,3 +171,10 @@ def test_a_short_one_is_shown_whole(value):
     with pytest.raises(SchemaResolutionError) as caught:
         schema._verify_sri(DOCUMENT, value, URL)
     assert str(caught.value) == f"schema {URL!r} has an unparseable digestSRI {value!r}"
+
+
+def test_the_cut_is_at_200_characters():
+    with pytest.raises(SchemaResolutionError) as caught:
+        schema._verify_sri(DOCUMENT, "x" * 201, URL)
+    assert str(caught.value) == (
+        f"schema {URL!r} has an unparseable digestSRI {'x' * 200!r}... (201 chars)")
