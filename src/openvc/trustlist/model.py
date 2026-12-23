@@ -39,6 +39,8 @@ class TrustServiceAnchor:
     tsp_name: str | None = None            # the Trust Service Provider name
     service_name: str | None = None
     territory: str | None = None           # the TL's SchemeTerritory
+    # StatusStartingTime, aware UTC: service_status is not in effect before it (#411)
+    status_starting_time: datetime | None = None
 
     @property
     def sha256(self) -> str:

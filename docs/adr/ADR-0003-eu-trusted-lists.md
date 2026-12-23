@@ -37,6 +37,9 @@ This ADR resolves that tension.
 - **Not a full eIDAS validation engine.** No qualified-signature validation, no
   service-status *history*, no policy OIDs, no `AdditionalServiceInformation`
   semantics beyond what selects an anchor. Output is *anchors*, not legal advice.
+  Since 1.39.1 (#411) the `StatusStartingTime` of the *current* entry is honoured by a
+  selection on status; the history is still not read. So a service that is `granted`
+  today and listed as `withdrawn` from a future date is not selected.
 - **Not EBSI-coupled.** Lives in `openvc.trustlist` (core). The EBSI plugin's TIR
   trust is a different, unrelated trust source and stays in `openvc_ebsi`.
 - **Not a writer.** Read/parse/verify only, like the rest of openvc.

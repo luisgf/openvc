@@ -62,6 +62,10 @@ Properties worth knowing:
   `TSA_QTST`, …). `Select` matches the `ServiceTypeIdentifier` **verbatim**, so the
   EUDI-wallet trust services v2.4.1 adds (issuance of QEAA / EAA / PuB-EAA, qualified
   electronic ledgers) are selectable by their URI as national lists start carrying them.
+  A selection with `statuses` also leaves out a service whose `StatusStartingTime` is
+  after `now` (the listed status is not in effect yet, on both lanes; #411). With
+  `select=None` or `statuses=None` it is returned: check
+  `anchor.status_starting_time`, or use `Select.matches(anchor, now=…)`.
 - **TLv6** — since **29 Apr 2026** the LOTL and every national TL are ETSI TS 119 612
   **v2.4.1** (TLv6) only. The parser reads `TSLVersionIdentifier` (`TrustList.version`
   — `6` for TLv6) and tolerates the new optional elements (e.g. `ServiceSupplyPoints`);

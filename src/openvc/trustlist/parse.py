@@ -245,10 +245,13 @@ def _parse_service(
     service_status = _text(info, _q("ServiceStatus")) or ""
     service_name = _localized_name(info.find(_q("ServiceName")))
     certs = _certs_under(info.find(_q("ServiceDigitalIdentity")))
+    # As strict as NextUpdate: a start that cannot be read must not mean "no bound" (#411).
+    starts = _parse_datetime(_text(info, _q("StatusStartingTime")), "StatusStartingTime")
     return [
         TrustServiceAnchor(
             certificate=cert, service_type=service_type, service_status=service_status,
-            tsp_name=tsp_name, service_name=service_name, territory=territory)
+            tsp_name=tsp_name, service_name=service_name, territory=territory,
+            status_starting_time=starts)
         for cert in certs
     ]
 
