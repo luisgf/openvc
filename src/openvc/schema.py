@@ -547,8 +547,9 @@ def _verify_sri(data: bytes, integrity: str, url: str) -> None:
 
     ``integrity`` is one or more space-separated ``<alg>-<base64(digest)>`` options
     (W3C SRI); *data* matches if it satisfies ANY option of the strongest algorithm
-    present. Comparison is constant-time. Raises :class:`SchemaResolutionError` on an
-    unparseable string or a mismatch."""
+    present. *data* is hashed once, however many options there are. Comparison is
+    constant-time. Raises :class:`SchemaResolutionError` on an unparseable string or a
+    mismatch."""
     options: list[tuple[str, bytes]] = []
     for token in integrity.split():
         alg, _, b64 = token.partition("-")
@@ -559,12 +560,11 @@ def _verify_sri(data: bytes, integrity: str, url: str) -> None:
                 continue
     if not options:
         raise SchemaResolutionError(
-            f"schema {url!r} has an unparseable digestSRI {integrity!r}")
+            f"schema {url!r} has an unparseable digestSRI {safe_repr(integrity)}")
     strongest = max(alg for alg, _ in options)                 # sha512 > sha384 > sha256
+    digest = _SRI_HASHES[strongest](data).digest()
     for alg, expected in options:
-        if alg != strongest:
-            continue
-        if hmac.compare_digest(_SRI_HASHES[alg](data).digest(), expected):
+        if alg == strongest and hmac.compare_digest(digest, expected):
             return
     raise SchemaResolutionError(
         f"schema {url!r} does not match its digestSRI ({strongest})")
