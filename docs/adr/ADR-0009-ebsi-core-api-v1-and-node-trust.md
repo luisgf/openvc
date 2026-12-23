@@ -624,8 +624,8 @@ same day). `keys_sig=` works only with an explicit `anchor=`, emits a `Deprecati
 goes at the next MAJOR. There is no default anchor for it any more, and nothing falls back from
 the seal to it: a missing or bad seal is an error. Key list version 1, the only one it can verify,
 is below the default floor, so replaying the October chain takes four deliberate arguments. The
-versioning policy calls a default that changes a security decision MAJOR; this one was taken in a
-MINOR because the old default can no longer verify anything that EBSI serves.
+versioning policy calls a default that changes a security decision MAJOR, so a MINOR is an exception
+to it, for one reason: the old default can no longer verify anything that EBSI serves.
 
 ### Security properties this gives, and does not
 
