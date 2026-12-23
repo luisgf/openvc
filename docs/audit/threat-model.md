@@ -118,7 +118,9 @@ boundary is attacker-controlled until a signature verifies.
   (`_reject_sd_jwt_typ`, #189) and, whatever its `typ`, one whose payload carries an
   SD-JWT marker at any depth (`_reject_sd_jwt_payload`, #291) are `MalformedToken`
   before the signature is checked. The VP-JWT suite runs both on the presentation before it
-  resolves the holder key. A zero-disclosure SD-JWT issuer JWT carries none of `_sd`,
+  resolves the holder key. Once the signature verifies, it requires `vp.type` to include
+  `VerifiablePresentation` (VCDM 2.0 §4.13; `ClaimsInvalid`, #403).
+  A zero-disclosure SD-JWT issuer JWT carries none of `_sd`,
   `_sd_alg` or `"..."` (an `_sd_alg` alone, or a decoy digest, is already refused), so a
   `cnf` on a VC-JWT is not holder binding: this lane never enforces it.
 - **SD-JWT VC** — `src/openvc/proof/sd_jwt.py`. Allow-list before crypto for the

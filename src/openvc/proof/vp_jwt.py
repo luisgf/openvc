@@ -178,7 +178,9 @@ class VpJwtProofSuite:
         with an empty *credentials* tuple — a caller that needs a credential must check
         for one (:func:`openvc.openid4vp.verify_vp_token` does). A
         ``verifiableCredential`` that is neither a credential nor an array (a number,
-        a bool, ``null``) raises ``ClaimsInvalid``.
+        a bool, ``null``) raises ``ClaimsInvalid``. ``vp.type`` must be
+        ``VerifiablePresentation`` or an array that includes it (VCDM 2.0 §4.13; more
+        types are allowed), else ``ClaimsInvalid``.
 
         **Nested SD-JWT VCs.** An embedded SD-JWT VC (bare, or inside an
         ``EnvelopedVerifiableCredential``) that carries a Key Binding JWT has it
@@ -226,6 +228,14 @@ class VpJwtProofSuite:
         vp = claims.get("vp")
         if not isinstance(vp, dict):
             raise ClaimsInvalid("VP-JWT has no `vp` object")
+        # VCDM 2.0 §4.13: `type` MUST include VerifiablePresentation, others MAY be added;
+        # the same reading as the ldp_vc lane (openid4vp._verify_ldp_vp) (#403).
+        types = vp.get("type")
+        type_list = ([types] if isinstance(types, str)
+                     else types if isinstance(types, list) else [])
+        if "VerifiablePresentation" not in type_list:
+            raise ClaimsInvalid(
+                f"vp.type must include VerifiablePresentation, got {safe_repr(types)}")
         holder = claims.get("iss") or vp.get("holder")
         if not isinstance(holder, str) or not holder:
             raise ClaimsInvalid("VP-JWT has no holder (iss / vp.holder)")

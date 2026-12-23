@@ -64,6 +64,9 @@ still resolves the embedded credentials' issuers. It defaults to the pipeline's
 is whatever the signer wrote. Pass `expected_holder=` before you trust
 `result.holder` or ask for `require_holder_binding`.
 
+`vp.type` must be `VerifiablePresentation` or an array that includes it (VCDM 2.0 §4.13;
+additional types are allowed), else `ClaimsInvalid`, as for an `ldp_vc` presentation (#403).
+
 A VP-JWT with no `verifiableCredential` is valid VCDM (DID Auth, for example):
 `verify` accepts it and returns an empty `credentials` tuple, so if you need a
 credential, check that one is there. `verify_vp_token` does this for you. A
