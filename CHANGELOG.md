@@ -4,6 +4,22 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **Single-level EBSI trust now refuses an accreditation that has expired, is not yet valid or
+  is revoked** ([#390](https://github.com/luisgf/openvc/issues/390)). Up to v1.39.0,
+  `verify_ebsi_badge` without `trust_anchors` read only the types of the accreditation token,
+  so an expired, future-dated or revoked one still gave `trusted=True`. The issuer now needs
+  one accreditation for the credential's types whose JWT `exp` / `nbf` / `iat`, `vc` dates
+  and, with `resolve_status_list`, `credentialStatus` allow it; an expired one listed next to
+  the one that renewed it does not count against the issuer. With none in force the call
+  raises `AccreditationInvalid` or `AccreditationRevoked` (subclasses of `TrustChainError`,
+  which `except EbsiVerificationError` does not catch), or returns `trusted=False` with
+  `require_trust=False`. The accreditation's signature is still not checked in this mode.
+  Found by the internal security review of 2026-11-07 (`test_ebsi_single_level_window.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added

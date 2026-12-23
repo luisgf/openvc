@@ -318,6 +318,19 @@ with EbsiHttpClient(allowed_hosts={node_host}) as http:
   issuer's record. Single-level trust (no `trust_anchors`) checks no accreditation signature
   and no binding: it trusts what the registry says about the issuer, under the same
   eligibility rules.
+- **What single-level trust reads of the accreditation** (#390): its role, its kind
+  (`vc.type`), its scope (`accreditedFor`), its validity window (the JWT `exp` / `nbf` / `iat`
+  and the `vc`'s `validFrom` / `validUntil` / `issuanceDate` / `expirationDate`, with the
+  suite's leeway) and, when you pass `resolve_status_list`, its `credentialStatus`. One
+  accreditation that covers the credential's types and is in force is enough: an expired one
+  listed next to the one that renewed it does not count against the issuer (the recursive
+  walk still stops at the first eligible one). With none in force, the first gives the error:
+  `AccreditationInvalid` when it is outside its window or its status entry or list is
+  malformed, `AccreditationRevoked` when its revocation bit is set; with
+  `require_trust=False` the result is `trusted=False` instead. An error that your
+  `resolve_status_list` raises, such as an unreachable list, reaches you as it is in both
+  modes, and a `credentialStatus` of a type openvc does not know is not refused. It does
+  **not** read the accreditation's signature, nor whether it was issued for this DID.
 - **Environment-aware**: `for_ebsi(environment)` seeds the allow-list from the host of a
   named EBSI environment, `"legacy-pilot"` by default. The names mean this, as measured and
   recorded on 2026-10-16
