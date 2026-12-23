@@ -206,11 +206,13 @@ def _encoded_list(status_vc: dict[str, Any], entry: StatusEntry) -> str:
     subject = status_vc.get("credentialSubject")
     if not isinstance(subject, dict):
         raise StatusListError("status-list credential has no credentialSubject")
-    # If the list declares a purpose, it must match the entry that points at it.
-    list_purpose = subject.get("statusPurpose")
-    if list_purpose and list_purpose != entry.purpose:
+    # The list must declare the entry's purpose: "one or more strings" (REC §2.2), one of which
+    # equals it (§3.2). A list that declares none answers no entry, never every entry (#405).
+    declared = subject.get("statusPurpose")
+    purposes = declared if isinstance(declared, list) else [declared]
+    if not all(isinstance(p, str) and p for p in purposes) or entry.purpose not in purposes:
         raise StatusListError(
-            f"status-list purpose {brief(list_purpose)} != entry purpose {brief(entry.purpose)}")
+            f"status-list purpose {brief(declared)} != entry purpose {brief(entry.purpose)}")
     encoded = subject.get("encodedList")
     if not isinstance(encoded, str) or not encoded:
         raise StatusListError("status-list credentialSubject has no encodedList string")

@@ -322,6 +322,12 @@ and read `result.status.revoked`; suspension still rejects. See
   disclosable claim or a decoy on one, and `verify()` refuses one that carries an `_sd`
   digest or a disclosure, since the status host could withhold the disclosure that names
   the list.
+- **The list must declare the entry's purpose**: a W3C list's
+  `credentialSubject.statusPurpose` is a non-empty string, or a non-empty array of them, and
+  one of them must equal the entry's `statusPurpose` exactly (Bitstring Status List v1.0
+  §2.2, §3.2), for both entry families. A list that declares none is refused
+  (`StatusListError`); a multi-purpose list such as `["revocation", "suspension"]` answers
+  an entry of either purpose from the same bit.
 - **Decompression bomb cap**: lists decompress incrementally with a hard
   output bound, so a tiny malicious payload cannot OOM the verifier
   (fail-closed `StatusListError`).
