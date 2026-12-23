@@ -4,6 +4,20 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **A `JsonSchemaCredential` must now be the one its `credentialSchema` entry names**
+  ([#409](https://github.com/luisgf/openvc/issues/409)). v1.39.0 checked only the schema
+  credential's signature and type, so a host could serve another validly signed one at the
+  URL, and the credential was validated against that, more permissive, schema. An `id` or
+  `@id` that is present and is not exactly the entry's `id` (or is not a string, or the two
+  disagree) is now a `SchemaResolutionError`. A schema credential with no `id` is accepted as
+  before, and `credentialSubject.id` and `$id` are not compared. Without a `digestSRI` the
+  schema host is still trusted. Found by the internal security review of 2026-11-07
+  (`test_schema_vc_id_binding.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added

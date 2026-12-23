@@ -90,7 +90,7 @@ from typing import Any, Awaitable, Callable
 
 from . import _json
 from .errors import OpenvcError
-from .proof._verify_common import safe_repr
+from .proof._verify_common import own_identifier, safe_repr
 
 # Fetch a schema URL -> the RAW schema bytes. Bytes (not a parsed dict) so a
 # credentialSchema `digestSRI` can be verified over the exact response before parsing.
@@ -439,8 +439,8 @@ def _json_schema_from_verified_credential(
 
     The verified VC must actually carry the ``JsonSchemaCredential`` type, so a
     signature-valid but wrong-typed credential cannot stand in as the schema
-    authority, and its ``credentialSubject.jsonSchema`` must hold the schema (W3C VC
-    JSON Schema §5)."""
+    authority, its own ``id`` / ``@id``, when present, must be the entry's ``id``, and
+    its ``credentialSubject.jsonSchema`` must hold the schema (W3C VC JSON Schema §5)."""
     if not isinstance(inner, dict):
         raise SchemaResolutionError(
             f"JsonSchemaCredential at {ref.id!r} did not verify to a credential object")
@@ -450,6 +450,19 @@ def _json_schema_from_verified_credential(
         raise SchemaResolutionError(
             f"credential at {ref.id!r} verified but is not a "
             f"{SCHEMA_TYPE_JSON_CREDENTIAL} (declared types: {types})")
+    # A valid signature says who issued the schema credential, not which one the host served
+    # (#409). Only the credential's own name is compared, as strings: `credentialSubject.id`
+    # and the schema's `$id` differ from it by design (spec Example 4). No id, no binding.
+    present, inner_id = own_identifier(inner, error=SchemaResolutionError)
+    if present:
+        if not isinstance(inner_id, str):
+            raise SchemaResolutionError(
+                f"JsonSchemaCredential at {safe_repr(ref.id)}: id must be a string, "
+                f"got {safe_repr(inner_id)}")
+        if inner_id != ref.id:
+            raise SchemaResolutionError(
+                f"JsonSchemaCredential id {safe_repr(inner_id)} is not the entry's "
+                f"credentialSchema id {safe_repr(ref.id)}")
     subject = inner.get("credentialSubject")
     if isinstance(subject, list):             # VCDM allows an array of subjects
         subject = next(
