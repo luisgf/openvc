@@ -533,6 +533,8 @@ defines:
   origin-bound `SessionTranscript` (OpenID4VP 1.0 Appendix B / ISO 18013-7). openvc
   builds the transcript from your `expected_origins` and the request `nonce`, and tries
   each expected origin (the binding is cryptographic, so only the right origin verifies).
+  The `COSE_Sign1` `alg` must fit the MSO `deviceKey` (`ES256` P-256, `ES384` P-384,
+  `EdDSA` Ed25519); a mismatch is an `MdocDeviceAuthError`, before any crypto.
 
 Pass `trust_anchors` (the IACA root `x509.Certificate` objects — e.g. from
 [`openvc.trustlist`](Trust)) and `expected_origins`. Each verified document comes back

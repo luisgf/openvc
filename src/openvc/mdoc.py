@@ -44,6 +44,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from . import cbor, cose
 from .errors import OpenvcError
+from .keys import KeyBackendError
 from .proof._verify_common import leeway_seconds, utc_window
 from .x5c import X5cError, check_mdoc_signed_within_ds_validity, resolve_mdoc_signer
 
@@ -347,7 +348,7 @@ def _verify_issuer_signed(
         ok = cose.verify_sign1(issuer_auth, public_jwk=issuer_key, allow_pq=allow_pq)
     except cose.CoseUnsupportedAlgorithm as exc:
         raise MdocUnsupportedAlgorithm(f"IssuerAuth signature was not checked: {exc}") from exc
-    except cose.CoseError as exc:
+    except (cose.CoseError, KeyBackendError) as exc:
         raise MdocSignatureInvalid(f"IssuerAuth signature could not be checked: {exc}") from exc
     if not ok:
         raise MdocSignatureInvalid("IssuerAuth (MSO) signature does not verify")
@@ -580,7 +581,7 @@ def _verify_device_auth(
             sign1 = cose.parse_sign1(signature)
             ok = cose.verify_sign1(sign1, public_jwk=device_key, detached_payload=detached,
                                    allow_pq=allow_pq)
-        except cose.CoseError as exc:
+        except (cose.CoseError, KeyBackendError) as exc:    # never a key error bare (#391)
             raise MdocDeviceAuthError(f"DeviceSignature could not be checked: {exc}") from exc
         if not ok:
             raise MdocDeviceAuthError("DeviceSignature does not verify (holder binding failed)")

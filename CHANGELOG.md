@@ -4,6 +4,21 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **A COSE_Sign1 `alg` that does not fit the key is refused inside the mdoc error family**
+  ([#391](https://github.com/luisgf/openvc/issues/391)). On v1.39.0 `cose.verify_sign1` did not
+  bind `alg` to the key's type, so a P-256 mdoc `deviceKey` with `alg` -35, or an Ed25519 one
+  with -7 (the holder chooses that header), escaped as `openvc.keys.InvalidKey`, outside
+  `MdocError`, and ended `verify_vp_token`'s origin loop. `ES256`, `ES384` and `EdDSA` now need
+  an EC P-256, EC P-384 and OKP Ed25519 key, else `CoseMalformed` before any crypto; an unusable
+  key or a wrong-length ECDSA signature is a `CoseError`; mdoc raises `MdocDeviceAuthError` or
+  `MdocSignatureInvalid`. A matching `alg` and key verify as before. Code that caught
+  `InvalidKey` from `verify_sign1` must catch `CoseError`. Found by the internal security review
+  of 2026-11-07 (`test_cose_alg_key_binding.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
