@@ -327,6 +327,16 @@ def verify_vp_token(
     Like ``vct_values``, the check selects the right credential type, not a trusted
     issuer: check each result's ``issuer`` yourself.
 
+    **The claims and the issuer are not matched, on any format.** ``claims`` (and so its
+    ``values``), ``claim_sets`` and ``trusted_authorities`` are not read, not even for
+    their shape. A Presentation that leaves out a claim the query asks for, or carries a
+    value that ``values`` does not list, verifies, and no error or flag says so. OpenID4VP
+    1.0 makes this the Verifier's check (§8.6), not one to leave to the wallet (§14.9), and
+    rules out ``values`` as a security check (§6.4.1). So check on each result that the
+    claims you need are there, with a value you accept (``credentials[i].credential``, or
+    ``credentials[i].elements(namespace)`` for ``mso_mdoc``), and that you trust the
+    issuer, also when the query names ``trusted_authorities`` (§6.1).
+
     Every Presentation is cryptographically holder-bound (the KB-JWT for
     ``dc+sd-jwt``, the holder signature for ``jwt_vc_json`` and ``ldp_vc``, the
     ``DeviceAuth`` for ``mso_mdoc``), unless a query waives it and the answer carries no

@@ -998,6 +998,12 @@ items marked **✅ Resolved** have since been fixed and stay here as an audit tr
 - Compromise of a trusted anchor, of the host, or of the `SigningKey` backend.
 - Availability of remote issuers / status lists (openvc bounds *its own*
   resource use, not third-party reachability).
+- Whether a presentation carries the claims a DCQL query asks for. `verify_vp_token` reads
+  neither `claims` (nor its `values`), nor `claim_sets`, nor `trusted_authorities`, on any
+  format: a presentation without a requested claim, or with another value, verifies with no
+  signal. OpenID4VP 1.0 §8.6 and §14.9 ask this check of the Verifier, so the caller makes
+  it, as its docstring says ([#404](https://github.com/luisgf/openvc/issues/404)); matching
+  the claims is [#485](https://github.com/luisgf/openvc/issues/485).
 - Anything an **injected** resolver does after openvc hands it a URL, if the
   caller supplies a custom one instead of the guarded default.
 - Side-channels in the underlying `cryptography` / `pyjwt` primitives.

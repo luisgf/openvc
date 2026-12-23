@@ -472,6 +472,28 @@ def test_verify_vp_token_enforces_dcql_doctype_value():
                         expected_origins=[ORIGIN], trust_anchors=[iaca], now=NOW)
 
 
+def test_verify_vp_token_does_not_match_the_claims_of_the_query():
+    """The `mso_mdoc` half of ``test_dcql_claims_not_matched.py`` (#404): what the docs say
+    of every format holds here. Matching the claims is #485."""
+    from openvc.openid4vp import verify_vp_token
+
+    st = dcapi_session_transcript(ORIGIN, NONCE)
+    dr, iaca = _build_online(session_transcript=st, items=[(0, "age_over_18", False)])
+    age = {"id": "age", "path": [NS, "age_over_18"], "values": [True]}
+    name = {"id": "name", "path": [NS, "family_name"]}
+    aki = {"type": "aki", "values": ["s9tIpPmhxdiuNkHMEWNpYim8S8Y"]}
+    for unmet in ({"claims": [age]}, {"claims": [name]},
+                  {"claims": [age, name], "claim_sets": [["age"], ["name"]]},
+                  {"trusted_authorities": [aki]},
+                  {"claims": "junk", "claim_sets": 7, "trusted_authorities": None}):
+        query = {"credentials": [{"id": "mdl", "format": "mso_mdoc", **unmet}]}
+        result = verify_vp_token(
+            {"mdl": [_b64url(dr)]}, dcql_query=query, nonce=NONCE, expected_origins=[ORIGIN],
+            trust_anchors=[iaca], now=NOW)
+        (document,) = result.for_query("mdl")[0].credentials
+        assert document.elements(NS) == {"age_over_18": False}   # where the docs send the caller
+
+
 # A doctype_value / meta that is present but malformed must never read as "no constraint"
 # (#224): that would let any mdoc docType answer the query. Falsy values included: a
 # `meta or {}` shortcut would turn them into one.
