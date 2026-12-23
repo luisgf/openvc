@@ -212,11 +212,14 @@ def test_mldsa_wrong_signer_cert_rejected():
 
 def test_mldsa_parameter_set_mismatch_rejected():
     # Cert holds an ML-DSA-44 key but the SignatureMethod claims ML-DSA-65.
-    key44, cert44 = _mldsa_cert("44")
-    key65, _ = _mldsa_cert("65")
+    _, cert44 = _mldsa_cert("44")
+    key65, cert65 = _mldsa_cert("65")
     signed = _sign("65", key65, cert44)                 # signed with a 65 key, cert is 44
-    with pytest.raises(TrustListSignatureError, match="matching ML-DSA public key"):
+    # openvc's own wording: signxml's text for this case changed between 5.4 and 5.6
+    with pytest.raises(TrustListSignatureError, match="did not verify against any of the 1 "):
         verify_xades_enveloped(signed, [cert44], allow_pq=True)
+    # the certificate is the only thing wrong: the same key with its own one verifies
+    verify_xades_enveloped(_sign("65", key65, cert65), [cert65], allow_pq=True)
 
 
 def test_mldsa_finds_signer_among_several_certs():
