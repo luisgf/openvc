@@ -78,6 +78,12 @@ as the policy ([Getting started](Getting-Started#clock-skew-leeway_s)), and `ver
 `verify` reaches only the embedded credentials, so `require_not_expired=False`
 leaves the presentation's dates enforced. `aud` and `nonce` are always required.
 
+To re-verify an archived presentation, pass `now=` (the time you recorded receiving
+it). On `VpJwtProofSuite.verify` it pins only the presentation's own dates; the embedded
+credentials follow `policy.now`, so set both. `verify_vp_token(now=...)` sets both for you.
+A naive datetime is UTC. The pin does not reach everything: an embedded JOSE credential's
+own `exp`, `nbf` and `validUntil` are still judged at the current time.
+
 A VP-JWT is not an SD-JWT issuer JWT. Before any holder key is resolved, `verify`
 raises `MalformedToken` for a JWS typed `sd-jwt`, `*+sd-jwt` or `kb+jwt`, and for one
 whose payload carries an SD-JWT marker at any depth (a member named `_sd` or

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from ._jws import parse_compact, sign_compact, verify_compact
@@ -34,6 +35,7 @@ from ._verify_common import (
     leeway_seconds,
     reject_unknown_crit,
     safe_repr,
+    utc_epoch,
 )
 from .errors import ProofError
 from .vc_jwt import (
@@ -146,6 +148,7 @@ class VpJwtProofSuite:
         resolver: Any = None,
         expected_holder: str | None = None,
         require_holder_binding: bool = False,
+        now: datetime | None = None,
         **credential_verify_kwargs: Any,
     ) -> VerifiedPresentation:
         """Verify a VP-JWT end to end: the holder signature, temporal claims,
@@ -158,6 +161,12 @@ class VpJwtProofSuite:
         :func:`openvc.verify.default_resolver`, as in ``verify_credential``. A pinned
         holder key never goes through it, but the embedded credentials' issuers
         still do.
+
+        *now* pins the instant at which the presentation's **own** ``exp``/``nbf``/``iat``
+        are judged, plus the suite's leeway (``None``: the current time; a naive datetime
+        is UTC). It does not reach the embedded credentials, which follow *policy*: pin
+        ``policy.now`` too (:class:`openvc.verify.VerificationPolicy` says which of their
+        checks honour it; a JOSE credential's own dates use the current time).
 
         **Holder binding.** By default (``require_holder_binding=False``) this proves
         the *holder* signed the presentation and each credential is *valid*, but does
@@ -218,7 +227,7 @@ class VpJwtProofSuite:
         header, claims = verify_compact(
             vp_jwt, public_key_jwk=holder_key_jwk, allowed_algs=self._algs)
 
-        self._check_temporal(claims)
+        self._check_temporal(claims, now=now)
         self._check_audience(claims.get("aud"), audience)
         if claims.get("nonce") != nonce:
             raise ClaimsInvalid("nonce does not match the expected challenge")
@@ -299,11 +308,13 @@ class VpJwtProofSuite:
         except KeyResolutionFailed as exc:
             raise ClaimsInvalid(f"could not resolve holder key: {exc}") from exc
 
-    def _check_temporal(self, claims: dict[str, Any]) -> None:
+    def _check_temporal(self, claims: dict[str, Any], *, now: datetime | None) -> None:
         # single-sourced with the other JOSE suites: a present exp/nbf/iat must be a
         # finite number (null included), and a future iat is rejected. No waiver here —
         # policy.require_not_expired reaches only the embedded credentials.
-        check_jwt_temporal(claims, leeway_s=self._leeway, subject="presentation")
+        # An unpinned clock stays None (unrounded); a pin is read as for the KB-JWT (#402).
+        current = None if now is None else utc_epoch(now, error=ClaimsInvalid)
+        check_jwt_temporal(claims, leeway_s=self._leeway, subject="presentation", now=current)
 
     @staticmethod
     def _check_audience(aud: Any, expected: str) -> None:

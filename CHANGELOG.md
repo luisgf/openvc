@@ -4,6 +4,20 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **A pinned `now` now judges a VP-JWT's own `exp`, `nbf` and `iat` too**
+  ([#402](https://github.com/luisgf/openvc/issues/402)). In v1.39.0
+  `verify_vp_token(now=...)` judged them at the wall clock: a presentation not yet valid, or
+  already expired, at the pinned instant was accepted, and an archived one that had since
+  expired was refused. All three are now judged at the pin (`ClaimsInvalid`), with the
+  leeway; a naive datetime is UTC. `VpJwtProofSuite.verify` gains a keyword-only `now=` for
+  the presentation's own dates only; the embedded credentials still follow `policy`.
+  Without a pin nothing changes. Found by the internal security review of 2026-11-07
+  (`test_vp_jwt_pinned_now.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
