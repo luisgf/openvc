@@ -32,9 +32,10 @@ from pathlib import Path
 import pytest
 
 from openvc.proof import _verify_common
-from openvc.proof.sd_jwt import SdJwtVcProofSuite
+from openvc.proof.sd_jwt import SdJwtError, SdJwtVcProofSuite
 from openvc.proof.vc_jwt import SignatureInvalid
 from openvc.status import decode_bitstring, get_status_bit
+from openvc.type_metadata import validate_type_metadata
 
 FIX = Path(__file__).parent / "fixtures" / "interop"
 SD = FIX / "sd_jwt_vc"
@@ -107,6 +108,38 @@ def test_eudi_pid_tampered_disclosure_rejected(frozen_clock):
     tampered = head + "." + ("B" if rest[0] != "B" else "C") + rest[1:]
     with pytest.raises(Exception):                      # SignatureInvalid / MalformedToken
         SdJwtVcProofSuite().verify(tampered, public_key_jwk=issuer_jwk)
+
+
+@pytest.mark.parametrize("vector, key", [
+    ("rfc9901-a3-sd-jwt-vc.txt",
+     lambda: json.loads((SD / "rfc9901-a5-issuer-key.json").read_text())),
+    ("eudi-pid-sd-jwt-vc.txt", lambda: _leaf_public_jwk(SD / "eudi-pid-issuer.pem")),
+], ids=["rfc9901", "eudi-pid"])
+def test_type_metadata_reports_what_the_holder_withholds(frozen_clock, vector, key):
+    # Neither publishes its Type Metadata. This one is written from the token: every claim is
+    # mandatory, and its `sd` says whether the issuer signed it in the clear.
+    jwt, *disclosures, _ = (SD / vector).read_text().strip().split("~")
+    signed = jwt.split(".")[1]
+    in_clear = json.loads(base64.urlsafe_b64decode(signed + "=" * (-len(signed) % 4)))
+
+    def present(shown):
+        return SdJwtVcProofSuite().verify("~".join([jwt, *shown, ""]), public_key_jwk=key())
+
+    everything = present(disclosures)
+    document = json.dumps({"vct": everything.vct, "claims": [
+        {"path": [name], "mandatory": True, "sd": "never" if name in in_clear else "always"}
+        for name in everything.claims]}).encode()
+    withheld = set()
+    for one in [None, *disclosures]:
+        try:
+            shown = present([d for d in disclosures if d != one])
+        except SdJwtError:
+            continue                    # it holds other Disclosures, which then belong nowhere
+        result = validate_type_metadata(shown, resolve=lambda url: document)
+        gone = set(everything.claims) - set(shown.claims)
+        assert {path[0] for path in result.unconfirmed_mandatory} == gone
+        withheld |= gone
+    assert len(withheld) > 10
 
 
 # --------------------------------------------------------------------------- #

@@ -25,9 +25,10 @@ from openvc.openid4vci import (
 )
 from openvc.proof.data_integrity import VerifiedDataIntegrity
 from openvc.proof.ecdsa_sd import VerifiedSdCredential
-from openvc.proof.sd_jwt import VerifiedSdJwt
+from openvc.proof.sd_jwt import SdProvenance, VerifiedSdJwt
 from openvc.proof.vc_jwt import VerifiedCredential
 from openvc.proof.vp_jwt import VerifiedPresentation
+from openvc.type_metadata import TypeMetadataResult
 from openvc.verify import VerificationPolicy, VerificationResult
 
 # The pinned public shape. To change a line here you must also add a CHANGELOG note —
@@ -45,7 +46,9 @@ CONTRACT = {
     VerifiedDataIntegrity: ["credential", "issuer", "subject", "proof", "expired"],
     VerifiedSdCredential: ["credential", "issuer", "subject", "proof", "expired"],
     VerifiedSdJwt: ["claims", "issuer", "vct", "key_bound", "confirmation", "expired",
-                    "vcdm", "typ"],
+                    "vcdm", "typ", "provenance"],
+    SdProvenance: ["disclosed", "undisclosed", "members"],
+    TypeMetadataResult: ["vct", "documents", "claims", "unconfirmed_mandatory"],
     VerifiedPresentation: ["holder", "credentials", "claims", "vp"],
     VerifiedMdoc: ["doc_type", "namespaces", "device_signed", "issuer_key", "validity",
                    "ds_subject", "anchor_subject"],
@@ -71,7 +74,7 @@ CONTRACT = {
 # Dataclasses whose EVERY field must default — the add-only rule. A consumer that
 # constructs one positionally keeps working when a field is appended.
 ADD_ONLY = [VerifiedProof, CredentialRequest, UnverifiedKeyAttestation, ProofKeyContext,
-            CredentialOffer, CredentialIssuerMetadata]
+            CredentialOffer, CredentialIssuerMetadata, SdProvenance]
 
 
 @pytest.mark.parametrize("cls", ADD_ONLY, ids=[c.__name__ for c in ADD_ONLY])
@@ -109,6 +112,13 @@ def test_suite_expired_field_defaults_false(cls):
     # to False, so a consumer constructing one positionally keeps a non-expired result
     field = {f.name: f for f in dc.fields(cls)}["expired"]
     assert field.default is False
+
+
+@pytest.mark.parametrize("cls,name", [(VerifiedSdJwt, "provenance"),
+                                      (TypeMetadataResult, "unconfirmed_mandatory")])
+def test_what_type_metadata_needs_defaults_to_not_known(cls, name):
+    # 1.40.0 appended both. None is "nobody recorded it", which is not "there was nothing".
+    assert {f.name: f for f in dc.fields(cls)}[name].default is None
 
 
 def test_verification_result_optional_outputs_default():

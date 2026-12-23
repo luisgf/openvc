@@ -12,8 +12,8 @@ verified through the pipeline before its embedded schema is applied). Wired into
 ## SD-JWT VC Type Metadata
 
 Resolve the Type Metadata a credential's `vct` points to, pin it with `vct#integrity`
-(W3C SRI), walk the `extends` chain, and validate the disclosed claims against the
-type's `claims` metadata. Opt-in fetch via
+(W3C SRI), walk the `extends` chain, and validate the credential against the type's
+`claims` metadata. Opt-in fetch via
 [`openvc.resolvers.default_type_metadata_resolver`](discovery.md).
 
 ::: openvc.type_metadata

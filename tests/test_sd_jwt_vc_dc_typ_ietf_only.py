@@ -395,12 +395,12 @@ def test_verified_sd_jwt_constructed_without_a_typ_has_none():
     assert _bare_verified_sd_jwt().typ is None
 
 
-def test_typ_is_the_last_field_of_verified_sd_jwt_and_defaults_to_none():
-    # Appended last so positional construction of the earlier fields keeps working.
+def test_typ_comes_after_the_earlier_fields_of_verified_sd_jwt_and_defaults_to_none():
+    # Appended after them so positional construction of the earlier fields keeps working.
     fields = dataclasses.fields(VerifiedSdJwt)
-    assert fields[-1].name == "typ"
-    assert fields[-1].default is None
-    assert [f.name for f in fields[-3:-1]] == ["expired", "vcdm"]
+    at = [f.name for f in fields].index("typ")
+    assert fields[at].default is None
+    assert [f.name for f in fields[at - 2:at]] == ["expired", "vcdm"]
 
 
 @pytest.mark.parametrize("extra, got", [
