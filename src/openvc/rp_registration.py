@@ -1029,6 +1029,10 @@ def _meta_covered(registered: Mapping[str, Any] | None, requested: Mapping[str, 
     members (an object, an array), which would make the set construction raise a bare
     ``TypeError`` straight past this library's error family.
 
+    A requested list that is empty, or has an empty list as a member
+    (``type_values: [[]]``), is never covered, even by an equal registration: OpenID4VP
+    1.0 makes these non-empty, and a wallet may read an empty one as "any type" (#408).
+
     A ``registered`` of ``None`` — the entry carried a ``meta`` that is not an object —
     covers nothing (see :class:`RequestableCredential`)."""
     if registered is None:
@@ -1040,6 +1044,11 @@ def _meta_covered(registered: Mapping[str, Any] | None, requested: Mapping[str, 
             return False
         have = registered[key]
         if isinstance(want, (list, tuple)):
+            # Before the subset test: `all([])` is True.
+            if not want:
+                return False
+            if any(isinstance(w, (list, tuple)) and not w for w in want):
+                return False
             if not isinstance(have, (list, tuple)) or not all(
                     any(_same(w, h) for h in have) for w in want):
                 return False
