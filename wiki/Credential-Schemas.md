@@ -38,11 +38,15 @@ registry is wired), so a hostile `$ref` cannot turn schema validation into an SS
   fail-closed: the schema-defining VC's own `credentialSchema` (the meta-schema) is not
   re-fetched, so a hostile chain of schema-VCs cannot loop; the inner VC must actually
   carry the `JsonSchemaCredential` type, so a signature-valid but wrong-typed VC cannot
-  stand in as the schema authority; and any inner-proof failure surfaces as a typed
-  `SchemaResolutionError`. The schema VC does **not** inherit the policy's
-  `require_not_expired=False` / `require_not_revoked=False` waivers: those concern the
-  credential you verify, and the schema VC is a trust input it depends on — like a
-  status-list credential — so an expired or revoked one fails under every policy.
+  stand in as the schema authority; its own `id` (or `@id`), when it has one, must be the
+  `credentialSchema.id` that named it, compared as strings with no normalisation, so the
+  host cannot answer with another schema credential (`credentialSubject.id` and the
+  schema's `$id` are not compared: the specification lets them differ); and any
+  inner-proof failure surfaces as a typed `SchemaResolutionError`. The schema VC does
+  **not** inherit the policy's `require_not_expired=False` / `require_not_revoked=False`
+  waivers: those concern the credential you verify, and the schema VC is a trust input it
+  depends on — like a status-list credential — so an expired or revoked one fails under
+  every policy.
 
 ## Pinning the schema (`digestSRI`)
 
@@ -51,6 +55,12 @@ When a `credentialSchema` entry carries a `digestSRI` (a `sha256-` / `sha384-` /
 bytes — constant-time, strongest algorithm wins — **before** the schema is parsed. An
 issuer can thus pin the exact schema so even a compromised schema host cannot swap it;
 a mismatch fails closed. The same check backs the `JsonSchemaCredential` fetch.
+
+Without a `digestSRI` the schema host is still trusted. For a `JsonSchema` entry it
+chooses the schema; for a `JsonSchemaCredential` it must serve a validly signed schema
+credential, but it can serve one with no `id` (a VC-JWT that names itself only in `jti`
+counts as none), or an older one with the same `id`. The `id` check does not say who may
+sign the schema credential either.
 
 Schemas are untrusted input: a JSON Schema `pattern` keyword runs on Python's
 backtracking regex engine, so point `resolve_credential_schema` at hosts you trust
