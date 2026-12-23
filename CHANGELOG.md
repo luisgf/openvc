@@ -44,7 +44,8 @@ All notable changes to **openvc** are documented here. The format follows
     security decision" MAJOR. The maintainer decided on 2026-12-23 to ship it in a MINOR, for
     one reason: the old default could only verify key list version 1. EBSI stopped serving that
     version on 2026-12-14, so no call that relies on the default can succeed on a current list.
-    `wiki/Versioning-and-Deprecation.md` records the exception and keeps the rule.
+    `wiki/Versioning-and-Deprecation.md` records the exception and keeps the rule. The floors
+    need no exception: since 1.37.0 they are documented to rise at each release.
   - **Why the floors matter now.** Node list version 4 is valid until 2027-01-04 and its two
     signers are still custodians. For a caller that stores nothing, the floor is what refuses a
     replay of it.

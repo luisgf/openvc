@@ -23,7 +23,10 @@ not loosen it. `openvc_ebsi.nodes.verify_node_list` no longer has a default Open
 could only verify version 1 of EBSI's key list, which EBSI stopped serving on 2026-12-14, and
 because `keys_sig=` still works with an explicit `anchor=`
 ([#464](https://github.com/luisgf/openvc/issues/464)). Any other default that changes a
-security decision is MAJOR unless the CHANGELOG records an equally narrow decision.
+security decision is MAJOR unless the CHANGELOG records an equally narrow decision. The two
+version floors of that function (`list_floor` and `keys_floor`) need no exception: they are
+documented to rise at each release
+([Trust](Trust#which-node-verifying-the-trusted-nodes-list)).
 
 ## What the guarantee covers
 
