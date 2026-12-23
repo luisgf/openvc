@@ -110,7 +110,8 @@ For an [OpenID4VP](https://openid.net/specs/openid-4-verifiable-presentations-1_
 verifier, `verify_vp_token` checks a wallet's response **statelessly**: you
 pass the `nonce` and `client_id` your Authorization Request used and the DCQL
 query it carried; openvc validates the response shape against the query and
-the holder binding of each presentation:
+the holder binding of each presentation. Whether the claims you asked for are there
+is [yours to check](#claims-and-issuer-trust-yours-to-check):
 
 ```python
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -317,6 +318,68 @@ for `dc+sd-jwt`, `doctype_value` for `mso_mdoc`, and
 - **A parsed constraint is then matched.** The verified `vct` must be one of
   `vct_values`, else `ClaimsInvalid`. The mdoc `docType` must equal
   `doctype_value`, else `MdocDocTypeMismatch`.
+
+### Claims and issuer trust: yours to check
+
+`verify_vp_token` does not compare a presentation with the claims your query asks for. On
+every format it leaves `claims` (and so its `values`), `claim_sets` and
+`trusted_authorities` unread, even when they are malformed. A presentation that leaves out
+a claim you asked for, or says `false` where `values` lists only `true`, verifies, and no
+error or flag tells you.
+
+A wallet should follow the query, but OpenID4VP 1.0 does not let a verifier rely on it
+(§14.9): the verifier checks that each credential meets the query (§8.6), and `values` is
+there for the holder's privacy, not for your security (§6.4.1). So, on each result:
+
+- **Check that the claims you need are there, with a value you accept.** They are in
+  `credentials[i].credential` (under `credentialSubject` for `jwt_vc_json` and `ldp_vc`),
+  and in `credentials[i].elements(namespace)` for `mso_mdoc`.
+- **Check that you trust the issuer**, `credentials[i].issuer`, also when you sent
+  `trusted_authorities`: that member lets a wallet hold back what you would reject, and
+  proves nothing about the issuer (§6.1). For `mso_mdoc`, your `trust_anchors` decide.
+
+```python
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from openvc import verify_vp_token
+from openvc.keys import P256SigningKey
+from openvc.multibase import encode_multibase
+from openvc.proof.sd_jwt import SdJwtVcProofSuite
+
+NONCE, CLIENT_ID = "n-0S6_WzA2Mj", "x509_san_dns:verifier.example"
+VCT = "https://credentials.example.com/identity_credential"
+
+
+def did_key_p256():
+    priv = ec.generate_private_key(ec.SECP256R1())
+    raw = P256SigningKey(priv, kid="_").public_key_raw(compressed=True)
+    mb = encode_multibase(bytes([0x80, 0x24]) + raw)
+    return P256SigningKey(priv, kid=f"did:key:{mb}#{mb}"), f"did:key:{mb}"
+
+
+(issuer, issuer_did), (holder, _) = did_key_p256(), did_key_p256()
+trusted_issuers = {issuer_did}
+
+# A minor's credential, sent to a verifier that asked for `age_over_18: true`.
+issued = SdJwtVcProofSuite().issue(
+    {"iss": issuer_did, "age_over_18": False}, signing_key=issuer, vct=VCT,
+    disclosable=["age_over_18"], holder_jwk=holder.public_jwk())
+presentation = SdJwtVcProofSuite().create_presentation(
+    issued, holder_key=holder, audience=CLIENT_ID, nonce=NONCE)
+result = verify_vp_token(
+    {"age": [presentation]}, nonce=NONCE, client_id=CLIENT_ID,
+    dcql_query={"credentials": [{
+        "id": "age", "format": "dc+sd-jwt", "meta": {"vct_values": [VCT]},
+        "claims": [{"path": ["age_over_18"], "values": [True]}]}]})     # it verifies
+
+credential = result.for_query("age")[0].credentials[0]
+trusted = credential.issuer in trusted_issuers
+adult = credential.credential.get("age_over_18") is True     # False when absent, too
+assert trusted and not adult                                 # refuse
+```
+
+Matching `claims`, `values` and `claim_sets` by default is
+[#485](https://github.com/luisgf/openvc/issues/485).
 
 ## HAIP encrypted responses (`direct_post.jwt`)
 

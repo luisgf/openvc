@@ -4,6 +4,20 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Docs
+
+- **`verify_vp_token` does not match the claims a DCQL query asks for, and now says so**
+  ([#404](https://github.com/luisgf/openvc/issues/404)). `claims` (with its `values`),
+  `claim_sets` and `trusted_authorities` are not read on any format. A presentation that
+  leaves out a claim you asked for, or says `age_over_18: false` where `values` lists only
+  `true`, verifies, and no error or flag tells you. Nothing changes in the code: **check the
+  claims and the issuer on each result yourself**, as OpenID4VP 1.0 §8.6 and §14.9 ask of a
+  Verifier. The docstring says where to read them and `wiki/Presentations.md` has an
+  example. Matching them by default is [#485](https://github.com/luisgf/openvc/issues/485).
+  Found by the internal security review of 2026-11-07 (`test_dcql_claims_not_matched.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added

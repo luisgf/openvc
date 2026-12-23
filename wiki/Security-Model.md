@@ -110,6 +110,9 @@ DIDs and outcomes — so enabling them does not widen the attack surface. See th
 - Availability of remote issuers / status lists (openvc bounds *its own* resource
   use — response size, decompressed size, recursion — but cannot guarantee a third
   party is reachable).
+- Whether a presentation carries the claims your DCQL query asks for: `verify_vp_token`
+  does not match them
+  ([what to check](Presentations#claims-and-issuer-trust-yours-to-check)).
 - Anything an **injected** resolver does after openvc hands it a URL, if the caller
   supplies a custom one instead of the guarded default.
 - Side-channels in the underlying `cryptography` / `pyjwt` primitives.
