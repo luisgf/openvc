@@ -4,6 +4,31 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.40.0] — unreleased
+
+### Added
+
+- **`validate_type_metadata` accepts the `VerifiedSdJwt`, and then checks the claim rules of
+  Type Metadata on the credential as it was issued** (`openvc.type_metadata`,
+  draft-ietf-oauth-sd-jwt-vc-28 §5.6, [#127](https://github.com/luisgf/openvc/issues/127)). A
+  dict of claims does not say what was withheld or what was selectively disclosable. Pass what
+  `verify()` returned (after the pipeline, `result.raw`) and:
+  - **A withheld mandatory claim is no longer refused as missing.** When something undisclosed
+    may be that claim, the credential is accepted and its path is in the new
+    `TypeMetadataResult.unconfirmed_mandatory`. Require that to be empty if you need every
+    mandatory claim confirmed. When nothing undisclosed can be the claim, it is still
+    `TypeMetadataClaimsInvalid`.
+  - **`sd` is checked**, on every claim in sight.
+  - **Under a `null` in its path, a mandatory claim has to be in every element of the array**,
+    and an index counts the elements that were not disclosed.
+  - **`vct` and `vct#integrity` are read from the credential**, so its integrity value is
+    always checked.
+  - **Unchanged:** the call with a dict of claims and its verdicts
+    ([wiki](https://github.com/luisgf/openvc/wiki/SD-JWT-VC#type-metadata-vct--vctintegrity)).
+- **`VerifiedSdJwt.provenance`** (`SdProvenance`) says which claims came in a Disclosure of
+  their own, and where the presentation has a digest and no Disclosure for it. It holds names
+  and positions, no values. The field is the last one of the dataclass and has a default.
+
 ## [1.39.1] — unreleased
 
 ### Fixed

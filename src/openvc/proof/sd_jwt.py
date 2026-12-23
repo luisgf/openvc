@@ -44,7 +44,7 @@ import hashlib
 import json
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Iterable, Mapping
 
@@ -275,6 +275,48 @@ def _unpack(node: Any, disclosures: dict[str, list], used: set[str], seen: set[s
     return node
 
 
+def _provenance(node: Any, disclosures: dict[str, list], *,
+                disclosed: bool = False) -> SdProvenance:
+    """The :class:`SdProvenance` of *node*, a payload (or a part of one) that :func:`_unpack`
+    has accepted with the same *disclosures*: the shapes, the digests and the depth are
+    checked there and only read here. *disclosed*: *node* is the value of a Disclosure."""
+    parts: list[tuple[str | int, Any, bool]] = []     # (name or position, value, disclosed)
+    undisclosed: list[int] = []
+    if isinstance(node, dict):
+        parts += [(name, value, False) for name, value in node.items()
+                  if name != "_sd" and isinstance(value, (dict, list))]
+        for position, digest in enumerate(_sd_digests(node.get("_sd"))):
+            if digest in disclosures:
+                _salt, name, value = disclosures[digest]
+                parts.append((name, value, True))
+            else:
+                undisclosed.append(position)
+    elif isinstance(node, list):
+        for position, element in enumerate(node):
+            if isinstance(element, dict) and set(element) == {"..."}:
+                if element["..."] in disclosures:
+                    parts.append((position, disclosures[element["..."]][1], True))
+                else:
+                    undisclosed.append(position)
+            elif isinstance(element, (dict, list)):
+                parts.append((position, element, False))
+    members: dict[str | int, SdProvenance] = {}
+    for key, value, own in parts:
+        member = _provenance(value, disclosures, disclosed=own)
+        if own or member.undisclosed or member.members:
+            members[key] = member
+    return SdProvenance(disclosed, tuple(undisclosed), members)
+
+
+def _digest_counts(node: SdProvenance) -> tuple[int, int]:
+    """In *node* and all it holds: the Disclosures placed, and the digests with none."""
+    placed, left = int(node.disclosed), len(node.undisclosed)
+    for member in node.members.values():
+        inner = _digest_counts(member)
+        placed, left = placed + inner[0], left + inner[1]
+    return placed, left
+
+
 def _names_status_list(type_value: Any) -> bool:
     """Whether a payload's ``type`` (a string, or an array whose string members are read)
     names a W3C status-list credential type. Any other shape names nothing."""
@@ -305,6 +347,28 @@ def _disclosure_refusal(name: Any, *, vcdm: bool) -> str | None:
 # --------------------------------------------------------------------------- #
 
 @dataclass(frozen=True)
+class SdProvenance:
+    """What a presentation shows of the issuer's selective disclosure, for one claim of
+    :attr:`VerifiedSdJwt.claims` and everything in it (RFC 9901 §4.2). It holds names and
+    positions, never a value, a salt or a digest.
+
+    Use the one that ``verify()`` made and do not rebuild it from JSON: positions come back as
+    strings, and :func:`~openvc.type_metadata.validate_type_metadata` can then miss a claim
+    that breaks its ``sd``."""
+    # The claim, or the array element, came in a Disclosure of its own: the issuer made it
+    # selectively disclosable. One that is only inside such a claim is not, on that account.
+    disclosed: bool = False
+    # The digests with no Disclosure in this presentation, by their position in the `_sd` of
+    # the object or in the array. Each is something withheld or a decoy (§4.2.5), and a
+    # verifier cannot tell which.
+    undisclosed: tuple[int, ...] = ()
+    # The claims in the object, by name, or the elements of the array, by position, that have
+    # something to say here. Positions, above too, are those of the array **as issued**:
+    # `claims` leaves the undisclosed elements out, so its indexes are lower after one.
+    members: dict[str | int, SdProvenance] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class VerifiedSdJwt:
     claims: dict[str, Any]         # the fully-disclosed claim set (``_sd`` resolved)
     issuer: str                    # ``iss``, or the VCDM ``issuer`` when there is none (#290)
@@ -323,6 +387,10 @@ class VerifiedSdJwt:
     # VC-JOSE-COSE), or None when the issuer JWT carried no ``typ`` (a SHOULD there; accepted
     # for a VCDM payload only) or the object was not built by verify().
     typ: str | None = None
+    # which of ``claims`` came in a Disclosure and where the presentation leaves something
+    # undisclosed, starting at the claim set itself. None when the object was not built by
+    # verify(), which sets it on a credential with nothing selectively disclosable too.
+    provenance: SdProvenance | None = None
 
 
 def _check_aka_vcts(payload: Mapping[str, Any]) -> None:
@@ -801,13 +869,20 @@ class SdJwtVcProofSuite:
 
         by_digest = self._index_disclosures(disclosures, hash_name)
         used: set[str] = set()
+        seen: set[str] = set()
         placed: list[tuple[str | None, bool]] = []
-        unpacked = _unpack(claims, by_digest, used, set(), placed=placed)
+        unpacked = _unpack(claims, by_digest, used, seen, placed=placed)
         unreferenced = set(by_digest) - used
         if unreferenced:
             raise SdJwtError(
                 f"{len(unreferenced)} disclosure(s) not referenced by any digest")
-        unpacked.pop("_sd_alg", None)
+        provenance = _provenance(claims, by_digest)
+        if _digest_counts(provenance) != (len(used), len(seen) - len(used)):
+            # Two walks of one payload. The provenance can excuse a missing mandatory claim
+            # (openvc.type_metadata), so it is not used if it counts other digests than _unpack.
+            raise SdJwtError("the provenance of the claims does not match the disclosures")
+        for members in (unpacked, provenance.members):
+            members.pop("_sd_alg", None)                    # RFC 9901 §7.1, step 3.f
 
         # The profile rule on what _unpack placed: a presented disclosure of `exp`,
         # `status`, … (or of any sub-claim, array elements included) means the issuer made
@@ -919,7 +994,7 @@ class SdJwtVcProofSuite:
         return VerifiedSdJwt(
             claims=unpacked, issuer=iss, vct=vct if isinstance(vct, str) else None,
             key_bound=key_bound, confirmation=claims.get("cnf"), expired=expired,
-            vcdm=vcdm, typ=typ)
+            vcdm=vcdm, typ=typ, provenance=provenance)
 
     # -- internals --------------------------------------------------------- #
 
@@ -1112,6 +1187,7 @@ __all__ = [
     "DEFAULT_KB_MAX_AGE_S",
     "SdJwtError",
     "SdJwtVcProofSuite",
+    "SdProvenance",
     "VerifiedSdJwt",
     "disclosure_digest",
     "make_array_disclosure",

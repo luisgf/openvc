@@ -646,6 +646,13 @@ items marked **✅ Resolved** have since been fixed and stay here as an audit tr
   from a decoy (RFC 9901 §9.7), so no verifier can see it. Pinned as a limitation
   in `tests/test_sdjwt_non_disclosable.py`. `credentialSchema` is not refused:
   schema validation is opt-in data-shape checking, not a gate.
+  The `mandatory` rule of Type Metadata has the same limit on a `VerifiedSdJwt` (#127): when
+  the issuer left a mandatory claim out, `validate_type_metadata` refuses the credential while
+  nothing at that level is undisclosed, and reports the path in `unconfirmed_mandatory` once
+  the holder withholds anything else there. A withheld `credentialStatus` that the type makes
+  mandatory is reported in the same way; if the type also says `sd: never` for it, the
+  credential is refused. It is also refused when `exp`, `status` or another claim of §2.2.2.3
+  is mandatory and missing.
 - **R8 — `credentialSchema` pattern-ReDoS.** Schema validation is opt-in and
   remote `$ref` is off; a catastrophic `pattern` in a trusted schema is a
   residual CPU-DoS. Point the schema resolver at trusted hosts.

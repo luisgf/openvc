@@ -1,7 +1,8 @@
 """
 10 — SD-JWT VC Type Metadata: an issuer pins the credential type with `vct#integrity`;
 the verifier resolves the Type Metadata document, checks its integrity + `vct`, and
-validates the disclosed claims against the type's `claims` metadata (path + mandatory).
+validates the credential against the type's `claims` metadata (path + mandatory + sd). Then
+the holder withholds a mandatory claim, and the verifier sees that in the result.
 
 The Type Metadata is served from an in-memory store here (in production a verifier
 fetches it from the `vct` HTTPS URL through openvc's SSRF-guarded fetch —
@@ -45,11 +46,21 @@ issued = SdJwtVcProofSuite().issue(
 verified = SdJwtVcProofSuite().verify(issued, public_key_jwk=issuer.public_jwk())
 print("vct           :", verified.vct)
 
-result = validate_type_metadata(
-    verified.claims, vct=verified.vct,
-    vct_integrity=verified.claims.get("vct#integrity"),
-    resolve=lambda url: {VCT: metadata_bytes}[url])       # in-memory; real: fetch by URL
 
+def resolve(url):                                         # in-memory; real: fetch by URL
+    return {VCT: metadata_bytes}[url]
+
+
+result = validate_type_metadata(verified, resolve=resolve)
 print("type name     :", result.documents[0]["name"])
-print("claims checked :", [c["path"] for c in result.claims])
-print("integrity + mandatory 'name' + paths validated ✓")
+print("claims checked:", [c["path"] for c in result.claims])
+assert result.unconfirmed_mandatory == ()
+print("integrity + mandatory 'name' + sd validated ✓")
+
+# Holder -> verifier, without the name. The type makes it mandatory for the issuer, and the
+# holder may still withhold it: the credential is accepted, and the result says so.
+jwt, name, degree, _ = issued.split("~")
+verified = SdJwtVcProofSuite().verify(f"{jwt}~{degree}~", public_key_jwk=issuer.public_jwk())
+result = validate_type_metadata(verified, resolve=resolve)
+assert result.unconfirmed_mandatory == (("name",),)
+print("name withheld : not confirmed", list(result.unconfirmed_mandatory))

@@ -205,8 +205,8 @@ leaf's Subject Alternative Name, or verification fails closed (see [Trust anchor
 An issuer can pin the credential type's published
 [Type Metadata](https://datatracker.ietf.org/doc/draft-ietf-oauth-sd-jwt-vc/)
 document with `vct#integrity`; the verifier resolves the document, checks the
-hash, and validates the disclosed claims against the type's `claims` metadata
-(paths + `mandatory`):
+hash, and validates the credential against the type's `claims` metadata
+(`path`, `mandatory` and `sd`):
 
 ```python
 import base64
@@ -238,17 +238,28 @@ issued = suite.issue(
     signing_key=issuer, vct=VCT, disclosable=["name", "degree"],
     holder_jwk=holder.public_jwk())
 
+def resolve(url):                          # in-memory; real: fetch by URL
+    return {VCT: metadata_bytes}[url]
+
 verified = suite.verify(issued, public_key_jwk=issuer.public_jwk())
-result = validate_type_metadata(
-    verified.claims, vct=verified.vct,
-    vct_integrity=verified.claims.get("vct#integrity"),
-    resolve=lambda url: {VCT: metadata_bytes}[url])   # in-memory; real: fetch by URL
+result = validate_type_metadata(verified, resolve=resolve)       # from the pipeline: result.raw
 print(result.documents[0]["name"], [c["path"] for c in result.claims])
+assert result.unconfirmed_mandatory == ()                        # `name` is there
+
+# The holder withholds the name, which the type makes mandatory. It may do that.
+jwt, name, degree, _ = issued.split("~")
+verified = suite.verify(f"{jwt}~{degree}~", public_key_jwk=issuer.public_jwk())
+result = validate_type_metadata(verified, resolve=resolve)
+assert result.unconfirmed_mandatory == (("name",),)              # accepted, and reported
 ```
 
 In production, resolve Type Metadata over the network with the SSRF-guarded
 default — `openvc.resolvers.default_type_metadata_resolver` — instead of the
-in-memory lambda above.
+in-memory function above.
+
+Pass the `VerifiedSdJwt` itself and not its `claims`. It also knows which claims came in a
+Disclosure and where the presentation leaves something undisclosed (its `provenance`), and
+openvc reads `vct` and `vct#integrity` from it.
 
 How the `claims` metadata is read (draft-28 §5.6):
 
@@ -262,15 +273,49 @@ How the `claims` metadata is read (draft-28 §5.6):
   hold, so an entry with only a `display` keeps an inherited `mandatory: true`. An extending
   type cannot make a mandatory claim optional or change an `sd` of `always` or `never`:
   `TypeMetadataResolutionError`.
-- **`mandatory` is checked on the payload you pass**, and the claim has to be there at least
-  once: when a key or an index on the way to it is missing and nothing is left to select,
-  that is `TypeMetadataClaimsInvalid`. An empty array has nothing missing. This differs from
-  the draft in two ways, because openvc does not know what the holder withheld:
-  `verified.claims` holds only what was disclosed, so a mandatory claim that was withheld is
-  refused as missing; and when only some elements of an array have the claim, openvc accepts,
-  where the draft asks for it in every one (§5.6.1.2).
-- **`sd` is not enforced.** openvc does not check that a claim was selectively disclosable, or
-  that it was not, as its `sd` says.
+- **A mandatory claim that is not there is refused, unless it may have been withheld.** A holder
+  can withhold a mandatory claim that is selectively disclosable, and a verifier must not read
+  that as an omission of the issuer. So openvc looks at each place that the path leads to:
+
+  | There | Result |
+  |---|---|
+  | the claim is present | confirmed |
+  | it is not, and that object has something undisclosed | the credential is accepted, and the path is in `result.unconfirmed_mandatory` |
+  | the path reaches an array element that is not disclosed | the same |
+  | the claim is not there and nothing undisclosed can be it | `TypeMetadataClaimsInvalid` |
+
+  Require that `unconfirmed_mandatory` is empty if you need every mandatory claim confirmed. A
+  path that ends in `null` asks for the array, not for its elements: they can be withheld, and
+  nothing is listed.
+- **A listed path is one that openvc cannot confirm. The claim may never have been issued.** A
+  withheld claim, any other claim withheld from the same object and a decoy digest all look the
+  same (RFC 9901 §4.2.5). So when an issuer left a mandatory claim out, the credential is refused
+  while that object has nothing undisclosed, and only listed once the holder withholds something
+  else there. openvc does not count the digests: two missing claims are both listed when only
+  one digest is undisclosed. A holder that has every Disclosure can tell: what is still
+  undisclosed then is a decoy.
+- **Some mandatory claims cannot have been withheld, and a missing one is always refused:** a
+  claim whose own `sd` is `never`, when the object it belongs to is there, and `iss`, `nbf`,
+  `exp`, `cnf`, `vct`, `vct#integrity`, `aka_vcts`, `status` and any key in them, which draft-28
+  §2.2.2.3 keeps out of Disclosures. An undisclosed array element in one of those is still
+  listed, because it may be a decoy.
+- **A withheld `credentialStatus` that the type makes mandatory is listed, not refused.** So are
+  `@context` and the validity window of a W3C credential. `verify()` refuses a Disclosure of one
+  of these ([below](#validity-claims-are-never-disclosable)), but that rule is openvc's own and
+  the draft allows it. If you rely on a status, check that `claims` has it.
+- **`sd` is checked on every claim in sight.** With `always` the claim has a Disclosure of its
+  own, and with `never` it has none. A claim that is only inside a disclosed object has none. An
+  undisclosed array element counts as one that has a Disclosure.
+- **An index counts the elements of the array as issued**, the undisclosed ones and any decoys
+  included, and `null` stands for all of them: a mandatory `["degrees", null, "type"]` has to be
+  in every element. An empty array has nothing missing.
+
+**With a dict of claims**, `validate_type_metadata(claims, vct=…, vct_integrity=…, resolve=…)`
+gives the verdicts it always gave. A dict does not say what was withheld or what was
+selectively disclosable. So whatever was withheld counts as never issued, a whole array element
+included, and a mandatory claim that is then missing is refused. One that only some elements of
+an array have is accepted, `sd` is not checked, an index is a position in the disclosed array,
+and `unconfirmed_mandatory` is `None`. `vct#integrity` is checked only if you pass it.
 
 ## W3C credentials secured as SD-JWT (`vc+sd-jwt`)
 
