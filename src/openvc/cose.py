@@ -34,7 +34,7 @@ from typing import Any
 
 from . import cbor
 from .errors import OpenvcError
-from .keys import InvalidKey, UnusablePublicKey, verify_signature
+from .keys import InvalidKey, verify_signature
 
 __all__ = [
     "CoseError",
@@ -70,6 +70,10 @@ COSE_ALG_TO_JOSE = {-7: "ES256", -35: "ES384", -8: "EdDSA"}
 # the allow-list ONLY by an explicit allow_pq=True; never part of COSE_ALG_TO_JOSE.
 COSE_ALG_TO_JOSE_PQ = {-48: "ML-DSA-44", -49: "ML-DSA-65", -50: "ML-DSA-87"}
 _COSE_HMAC_256 = 5                       # HMAC w/ SHA-256 (COSE_Mac0 DeviceMac)
+
+# The (kty, crv) each classical algorithm verifies with, keyed by the JOSE name.
+_CLASSICAL_KEY_TYPES = {
+    "ES256": ("EC", "P-256"), "ES384": ("EC", "P-384"), "EdDSA": ("OKP", "Ed25519")}
 
 # COSE_Key (RFC 9052 §7) label/value constants.
 _KEY_KTY = 1
@@ -117,12 +121,15 @@ def _require_flag(allow_pq: Any) -> None:
 def _check_key_binding(jose_alg: str, public_jwk: Any) -> None:
     """Bind the key type to the allow-listed algorithm before any crypto. An ML-DSA alg
     needs a public AKP JWK whose own ``alg`` is that same parameter set (RFC 9964: ``alg``
-    is REQUIRED in an AKP key) and no ``priv``; a classical alg never takes an AKP key."""
+    is REQUIRED in an AKP key) and no ``priv``; a classical alg needs exactly the ``kty``
+    and ``crv`` of :data:`_CLASSICAL_KEY_TYPES` (#391), so it never takes an AKP key."""
+    from .proof._verify_common import safe_repr
+
     pq = jose_alg in COSE_ALG_TO_JOSE_PQ.values()
     if not isinstance(public_jwk, dict):
         if pq:
             raise CoseError("COSE_Sign1 public key must be a JWK object")
-        return                           # the classical lane keeps its own refusal
+        raise CoseMalformed(f"COSE_Sign1 alg {jose_alg} public key must be a JWK object")
     is_akp = public_jwk.get("kty") == "AKP"
     if pq:
         if not is_akp:
@@ -135,6 +142,13 @@ def _check_key_binding(jose_alg: str, public_jwk: Any) -> None:
             raise CoseError("COSE_Sign1 public AKP key carries a private 'priv' member")
     elif is_akp:
         raise CoseError(f"COSE_Sign1 alg {jose_alg} cannot be verified with an AKP key")
+    else:
+        kty, crv = public_jwk.get("kty"), public_jwk.get("crv")
+        want_kty, want_crv = _CLASSICAL_KEY_TYPES[jose_alg]
+        if (kty, crv) != (want_kty, want_crv):
+            raise CoseMalformed(
+                f"COSE_Sign1 alg {jose_alg} needs a {want_kty} {want_crv} key, "
+                f"got kty {safe_repr(kty)} crv {safe_repr(crv)}")
 
 
 # --------------------------------------------------------------------------- #
@@ -293,6 +307,13 @@ def verify_sign1(
     attached payload (``IssuerAuth`` over the MSO) leave it ``None``. The ``alg`` is
     allow-listed first (raises :class:`CoseUnsupportedAlgorithm`); returns ``True``/``False``.
 
+    The ``alg`` is then bound to the key before any crypto: ``ES256`` needs an ``EC``
+    ``P-256`` *public_jwk*, ``ES384`` an ``EC`` ``P-384`` one and ``EdDSA`` an ``OKP``
+    ``Ed25519`` one, else :class:`CoseMalformed` (a *public_jwk* that is not a dict too).
+    A key of the right type that cannot be used (a missing or off-curve coordinate, a
+    refused Ed25519 point), or an ECDSA signature of the wrong length, is a
+    :class:`CoseError`; no :class:`openvc.keys.InvalidKey` leaves this function.
+
     *allow_pq* (**EXPERIMENTAL**, ADR-0010 D4; exactly ``True`` or ``False``, else
     :class:`CoseError`) merges :data:`COSE_ALG_TO_JOSE_PQ` into the allow-list. An ML-DSA
     ``alg`` then needs an ``AKP`` *public_jwk* whose ``alg`` is the same parameter set
@@ -312,13 +333,10 @@ def verify_sign1(
     try:
         return verify_signature(
             alg=jose_alg, public_jwk=public_jwk, signing_input=tbs, signature=sign1.signature)
-    except UnusablePublicKey as exc:     # only this refusal; #391 owns the rest of the mapping
-        raise CoseError(f"COSE_Sign1 public key is unusable: {exc}") from exc
     except InvalidKey as exc:
-        if jose_alg not in COSE_ALG_TO_JOSE_PQ.values():
-            raise
-        # the experimental lane is new surface: its key refusals are typed CoseErrors
-        raise CoseError(f"COSE_Sign1 {jose_alg} public key is unusable: {exc}") from exc
+        # also a wrong-length ECDSA signature, which keys reports as InvalidKey (#391)
+        raise CoseError(
+            f"COSE_Sign1 {jose_alg} public key or signature is unusable: {exc}") from exc
 
 
 def verify_mac0(

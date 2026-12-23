@@ -521,13 +521,14 @@ def test_cose_sign1_refuses_with_coseerror(name):
     assert "unusable" in str(info.value)
 
 
-def test_cose_sign1_wrong_length_x_is_still_the_key_class():
-    """Rule C: the general KeyBackendError mapping of verify_sign1 is #391's, not this PR's."""
+def test_cose_sign1_wrong_length_x_is_a_cose_error():
+    """A wrong-length x is a key that cannot be used: a CoseError, like a refused point (#391)."""
     from openvc import cose
 
-    with pytest.raises(InvalidKey) as info:
+    with pytest.raises(OpenvcError) as info:
         cose.verify_sign1(_sign1(), public_jwk=_jwk(bytes(31)))
-    assert type(info.value) is InvalidKey
+    assert type(info.value) is cose.CoseError
+    assert "32 bytes" in str(info.value)
 
 
 def _device_auth_inputs(device_x: bytes):
