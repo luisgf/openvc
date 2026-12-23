@@ -123,6 +123,7 @@ def verify_xades_enveloped(
     optionally a co-signed ``ds:KeyInfo``) — the shape real EU trusted lists carry.
     Raises :class:`TrustListSignatureError` on a bad/absent signature, tampered
     content, a DTD-bearing document, oversize input, unexpected signed references,
+    a signature the XML-DSig backend cannot process (whatever it raises),
     or no matching signer; :class:`TrustListSignatureBackendUnavailable` if the
     ``[trustlist]`` extra (``signxml``) is not installed.
 
@@ -137,10 +138,6 @@ def verify_xades_enveloped(
         from lxml import etree
         from signxml import (
             DigestAlgorithm,
-            InvalidCertificate,
-            InvalidDigest,
-            InvalidInput,
-            InvalidSignature,
             SignatureConfiguration,
             SignatureMethod,
             XMLVerifier,
@@ -201,7 +198,6 @@ def verify_xades_enveloped(
     except etree.XMLSyntaxError as exc:
         raise TrustListSignatureError(f"trust list is not well-formed XML: {exc}") from exc
 
-    signxml_errors = (InvalidSignature, InvalidCertificate, InvalidDigest, InvalidInput)
     last_err: Exception | None = None
     for cert in certs:
         try:
@@ -211,7 +207,9 @@ def verify_xades_enveloped(
             continue
         try:
             result = XMLVerifier().verify(data, x509_cert=pem, expect_config=config)
-        except signxml_errors as exc:
+        # Not only signxml's own classes: a hostile signature also surfaces as TypeError,
+        # ValueError or lxml's DocumentInvalid, and each must stay a typed refusal (#410).
+        except Exception as exc:
             last_err = exc
             continue
         # XSW guard: the whole document must be signed via the enveloped URI="" reference
