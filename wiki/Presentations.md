@@ -165,7 +165,7 @@ is a non-empty string and would otherwise read as `true`.
 `require_cryptographic_holder_binding` is held to the same rule.
 
 **The `dc+sd-jwt` format is the IETF SD-JWT VC, and only it.** The lane requires the
-issuer JWT `typ` to be `dc+sd-jwt` (draft-ietf-oauth-sd-jwt-vc-19 §2.2.1), the same
+issuer JWT `typ` to be `dc+sd-jwt` (draft-ietf-oauth-sd-jwt-vc-28 §2.2.1), the same
 string as the format. A Presentation whose issuer JWT is typed otherwise, or not typed
 at all, raises `VpTokenMalformed`, naming the query and the `typ` it got (`None` when
 there is none). So a W3C VCDM credential secured as `vc+sd-jwt`, as the draft-era

@@ -4,8 +4,8 @@
 A holder may withhold any disclosure, and a withheld one is indistinguishable from a decoy
 (RFC 9901 §9.7). So an issuer that makes ``exp`` or ``status`` disclosable lets the holder
 present an expired or revoked credential as one that never expires and has no status.
-draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3 lists the claims that, "including any of their
-sub-claims", MUST NOT be disclosed: ``iss nbf exp cnf vct vct#integrity aka_vcts status``.
+draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.3 lists the claims that, "including any of their
+subclaims", MUST NOT be disclosed: ``iss nbf exp cnf vct vct#integrity aka_vcts status``.
 openvc adds ``credentialStatus`` (the pipeline enforces it on SD-JWT too) and ``@context``
 (it switches the VCDM rules on), and — on a VCDM payload — the VCDM validity window.
 
@@ -346,7 +346,7 @@ def test_vcdm_named_disclosures_on_an_ietf_payload_still_verify(run, name):
     assert result.claims[name] == "2000-01-01T00:00:00Z"
 
 
-# -- sub-claims: "including any of their sub-claims" (draft-19 §2.2.2.3) ---- #
+# -- sub-claims: "including any of their subclaims" (draft-28 §2.2.2.3) ----- #
 
 def _sub_claim_under_cnf():
     disclosure, digest = _obj("jwk", HOLDER.public_jwk())
@@ -445,7 +445,7 @@ def test_a_vc_sd_jwt_vcdm_payload_needs_no_vct(run):
 
 
 def test_a_dc_sd_jwt_needs_a_vct_even_with_a_vcdm_context(run):
-    # #272: `dc+sd-jwt` means the payload follows the SD-JWT VC rules (draft-19 §2.2.1),
+    # #272: `dc+sd-jwt` means the payload follows the SD-JWT VC rules (draft-28 §2.2.1),
     # and §2.2.2.3 makes `vct` REQUIRED there. A VCDM @context does not waive it.
     with pytest.raises(ClaimsInvalid, match="needs a non-empty string vct"):
         run(_mint(_vcdm(), typ="dc+sd-jwt"))

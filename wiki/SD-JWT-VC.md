@@ -4,7 +4,8 @@
 an issuer mark claims as *selectively disclosable*: the holder later presents
 only the claims it chooses, and proves possession of the key the credential
 was bound to (`cnf`) with a **Key Binding JWT** over the verifier's `aud` +
-`nonce`.
+`nonce`. openvc follows draft-ietf-oauth-sd-jwt-vc-28, the text the IESG approved (in
+the RFC Editor queue as of 2026-12, no RFC number yet); "draft-28 §x" below refers to it.
 
 ## Issue → present → verify
 
@@ -132,7 +133,7 @@ What it does **not** change: a KB-JWT made for another verifier still reports
 only, see *What `key_bound` attests*, below), and a stricter reading belongs
 to 2.0.
 
-`aka_vcts` (draft-18) is an optional array of *additional* types the issuer asserts
+`aka_vcts` (draft-28 §2.2.2.2) is an optional array of *additional* types the issuer asserts
 the credential also is. When present it must be a non-empty list of non-empty
 strings that does not contain `vct`; when absent, nothing changes.
 `expected_vct` stays an exact pin of `vct` — it does **not** match an alias, so a
@@ -199,6 +200,20 @@ result = verify_credential(sd_jwt, x5c_trust_anchors=[root])   # chains x5c -> r
 
 The leaf certificate's key must be the issuer's signing key and `iss` must appear in the
 leaf's Subject Alternative Name, or verification fails closed (see [Trust anchors](Trust)).
+
+How that sits with draft-28 §2.5:
+
+- **A certificate is not an anchor because it is in `x5c`.** Only the certificates you pass
+  in `x5c_trust_anchors` are. Without that argument the header is not used at all, and the
+  key is resolved from `iss`.
+- **With anchors, `x5c` is used on the tokens that carry it.** The key of one that does not is
+  still resolved from its `iss`: a DID by the `resolver`, an https issuer by
+  `jwt_vc_issuer_fetch` if you pass it.
+- **openvc is stricter than the draft about `iss`.** The draft takes the subject of the leaf
+  as the issuer, makes `iss` optional and lets a recipient decide whether to refuse an `iss`
+  the leaf does not vouch for. openvc always refuses one (`KeyResolutionFailed`), so on this
+  path the `issuer` it reports is an `iss` bound to the leaf's SAN, never the leaf's subject.
+  A `dc+sd-jwt` with an `x5c` and no `iss` is refused (`MalformedToken`).
 
 ## Type Metadata (`vct` + `vct#integrity`)
 
@@ -396,12 +411,12 @@ refused even under `require_not_expired=False`. In OpenID4VP such a token nested
 `jwt_vc_json` or `ldp_vc` presentation fails the whole `verify_vp_token` call with that
 `SdJwtError`, as the older refusals above already did.
 
-The IETF drafts used `vc+sd-jwt` until draft-06 renamed it, but
-draft-ietf-oauth-sd-jwt-vc-19 dropped the transitional acceptance of it, so a
-`vct`-bearing IETF payload still typed `vc+sd-jwt` is refused too, and so is one with the
-draft-era name or no `typ`: re-issue it as `dc+sd-jwt`. Before 1.33.0 the typ alone made
-a payload with no `vct` VCDM, which let a token without the REQUIRED `vct`, or one whose
-`vct` the holder had withheld, verify as a W3C credential.
+The IETF drafts used `vc+sd-jwt` until draft-06 renamed it, but draft-19 dropped the
+transitional acceptance of it, so a `vct`-bearing IETF payload still typed `vc+sd-jwt`
+is refused too, and so is one with the draft-era name or no `typ`: re-issue it as
+`dc+sd-jwt`. Before 1.33.0 the typ alone made a payload with no `vct` VCDM, which let a
+token without the REQUIRED `vct`, or one whose `vct` the holder had withheld, verify as a
+W3C credential.
 
 A `typ` that is **present** and anything else raises `SdJwtError` (`unexpected issuer
 JWT typ …`) before the signature is checked: `null` or any other non-string, a string
@@ -472,7 +487,7 @@ it, reject an `sd-jwt-vc` result whose `result.raw.typ` is `None` (`result.raw` 
 `VerifiedSdJwt` only for that format).
 
 A `dc+sd-jwt` always needs a non-empty string `vct` (`ClaimsInvalid` otherwise),
-**even when its payload carries a VCDM `@context`**. draft-ietf-oauth-sd-jwt-vc-19
+**even when its payload carries a VCDM `@context`**. draft-ietf-oauth-sd-jwt-vc-28
 §2.2.1 says that typ means the payload follows the SD-JWT VC rules, and §2.2.2.3 makes
 `vct` REQUIRED. One that carries both a `vct` and a VCDM `@context` still verifies, and
 the VCDM validity window and the `issuer` / `id` / `sub` consistency checks above apply
@@ -665,7 +680,7 @@ when `disclosable` names one of these claims:
 
 | Refused in `disclosable` | Why |
 |---|---|
-| `iss`, `nbf`, `exp`, `cnf`, `vct`, `vct#integrity`, `aka_vcts`, `status` | draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3: they, "including any of their sub-claims", MUST NOT be selectively disclosed |
+| `iss`, `nbf`, `exp`, `cnf`, `vct`, `vct#integrity`, `aka_vcts`, `status` | draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.3: they, "including any of their subclaims", MUST NOT be selectively disclosed |
 | `credentialStatus` | openvc enforces a W3C status pointer on SD-JWT too, exactly like `status` |
 | `@context` | it is what makes the payload VCDM, which switches on the VCDM validity window and the `issuer` / `id` / `sub` consistency checks |
 | `validFrom`, `validUntil`, `issuanceDate`, `expirationDate` | only when `@context` makes the payload VCDM: the validity window openvc enforces there |
@@ -679,7 +694,7 @@ as given. On an IETF SD-JWT VC a claim merely *named*
 <!-- docs: no-run -->
 ```python
 suite.issue(claims, signing_key=issuer, disclosable=["given_name", "exp"])
-# SdJwtError: claim 'exp' must not be selectively disclosable (draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3): ...
+# SdJwtError: claim 'exp' must not be selectively disclosable (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.3): ...
 ```
 
 ### Credentials from other issuers

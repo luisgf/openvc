@@ -649,7 +649,7 @@ def test_no_typ_vcdm_jti_and_sub_conflicts_still_fail(run, form):
 # --------------------------------------------------------------------------- #
 
 def test_an_ietf_payload_with_a_vct_and_no_typ_is_refused(run, form):
-    # An IETF SD-JWT VC is typed dc+sd-jwt (draft-19 §2.2.1): no typ is not "any typ".
+    # An IETF SD-JWT VC is typed dc+sd-jwt (draft-28 §2.2.1): no typ is not "any typ".
     with pytest.raises(SdJwtError, match=NO_TYP_NEEDS_CONTEXT) as excinfo:
         run(form(_mint(_ietf())), None)
     assert excinfo.type is SdJwtError
@@ -1496,7 +1496,7 @@ def test_a_presented_type_disclosure_that_says_credential_verifies_under_each_w3
 
 @pytest.mark.parametrize("how", ["absent", "withheld"])
 def test_a_dc_sd_jwt_has_no_type_rule(run, form, how):
-    # The IETF rules make `vct` REQUIRED (draft-19 §2.2.2.3) and have no `type` rule: the
+    # The IETF rules make `vct` REQUIRED (draft-28 §2.2.2.3) and have no `type` rule: the
     # same payloads that the two W3C typs refuse above still verify as `dc+sd-jwt` (with
     # their vct), VCDM by the lax reading of their `@context`, and with no `type` to report.
     if how == "absent":
@@ -1663,7 +1663,7 @@ def test_a_disclosed_iss_is_refused_by_the_disclosure_rule_once_the_issuer_selec
 
 @VCDM_TYPS
 def test_a_presented_iat_disclosure_is_checked_on_the_processed_payload(run, form, typ):
-    # `iat` MAY be disclosable (draft-19 §2.2.2.3), so the issuer JWT's own claims do not show
+    # `iat` MAY be disclosable (draft-28 §2.2.2.3), so the issuer JWT's own claims do not show
     # it. Only the check of the processed payload sees it, and a token with no typ gets it too.
     past = _mint(_vcdm(iat=PAST_EPOCH), typ=typ, disclose=["iat"])
     assert run(form(past), None).raw.vcdm is True

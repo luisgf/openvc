@@ -1,15 +1,15 @@
 """
-openvc.type_metadata — SD-JWT VC Type Metadata (draft-ietf-oauth-sd-jwt-vc-18 §4).
+openvc.type_metadata — SD-JWT VC Type Metadata (draft-ietf-oauth-sd-jwt-vc-28 §5).
 
 Verifier side: resolve the Type Metadata a credential's ``vct`` points to, pin it with
 ``vct#integrity`` (a W3C Subresource-Integrity hash), enforce ``metadata.vct`` equals
 the credential's ``vct``, walk the ``extends`` chain (parent before child, each
 integrity-pinned, cycle-/depth-bounded), compose the inherited claim metadata, and
 validate the processed SD-JWT payload against it — the DCQL-style ``path`` engine plus
-``mandatory``. Fetch is **opt-in** and every failure is **fail-closed** (§4.7: "*If
+``mandatory``. Fetch is **opt-in** and every failure is **fail-closed** (§5.7: "*If
 claim metadata processing or validation fails, the SD-JWT VC MUST be rejected*").
 
-``aka_vcts`` (draft-18 §2.2.2.2) is orthogonal: Type Metadata does not
+``aka_vcts`` (draft-28 §2.2.2.2) is orthogonal: Type Metadata does not
 read it, and a type listed there does not imply a document to fetch. Shape
 validation of the claim lives in :mod:`openvc.proof.sd_jwt`.
 
@@ -51,7 +51,7 @@ __all__ = [
 # to the raw document bytes. Opt-in; e.g. openvc.resolvers.default_type_metadata_resolver.
 ResolveTypeMetadata = Callable[[str], bytes]
 
-# Bound the extends chain so a hostile hierarchy cannot exhaust resolution (§6.3).
+# Bound the extends chain so a hostile hierarchy cannot exhaust resolution (§7.4).
 _MAX_EXTENDS_DEPTH = 10
 
 # Bound path selection so a `null`-heavy path over a deeply-nested (issuer-signed)
@@ -150,7 +150,7 @@ def _fetch_document(
             f"type metadata resolver for {vct!r} must return bytes")
     raw = bytes(raw)
 
-    # Integrity is verified over the RAW retrieved bytes, before parsing (§5).
+    # Integrity is verified over the RAW retrieved bytes, before parsing (§6).
     if integrity is not None:
         if not isinstance(integrity, str):
             raise TypeMetadataResolutionError(f"{vct!r} #integrity must be a string")
@@ -168,7 +168,7 @@ def _fetch_document(
     if not isinstance(document, dict):
         raise TypeMetadataResolutionError(
             f"type metadata for {vct!r} must be a JSON object")
-    # The identity check (§4.3): the document must describe the type it was fetched for.
+    # The identity check (§5.3): the document must describe the type it was fetched for.
     if document.get("vct") != vct:
         raise TypeMetadataMismatch(
             f"type metadata vct {document.get('vct')!r} != requested {vct!r}")
@@ -182,7 +182,7 @@ def _claim_list(document: dict[str, Any], vct: str) -> list[dict[str, Any]]:
     if not isinstance(claims, list) or not all(isinstance(c, dict) for c in claims):
         raise TypeMetadataResolutionError(
             f"type metadata {vct!r} claims must be an array of objects")
-    # Validate the path SHAPE at ingestion (path is REQUIRED, §4.6) so a malformed —
+    # Validate the path SHAPE at ingestion (path is REQUIRED, §5.6) so a malformed —
     # e.g. unhashable, a nested list — path fails closed as a typed error before it is
     # used as a dict/set key in _compose_claims.
     for claim in claims:
@@ -236,7 +236,7 @@ def _validate_claims(payload: dict[str, Any], claims: list[dict[str, Any]]) -> N
 
 
 def _select(payload: dict[str, Any], path: list[Any]) -> list[Any]:
-    """Select the node(s) a Type Metadata / DCQL *path* addresses (§4.6.1.2): a string
+    """Select the node(s) a Type Metadata / DCQL *path* addresses (§5.6.1.2): a string
     selects an object key, ``None`` selects every element of an array, a non-negative
     integer selects an array index. A component applied to the wrong node type is a
     structural error (reject); a missing key/index drops from the selection."""

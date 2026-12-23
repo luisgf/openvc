@@ -3,8 +3,8 @@ openvc.proof.sd_jwt — SD-JWT VC proof suite (selective disclosure).
 
 Implements the IETF SD-JWT VC family:
   * RFC 9901 (the SD-JWT mechanism; formerly draft-ietf-oauth-selective-disclosure-jwt)
-  * draft-ietf-oauth-sd-jwt-vc-18 (the VC profile: ``vct``, ``aka_vcts``, ``cnf``,
-    ``status`` …; a draft that builds on RFC 9901)
+  * draft-ietf-oauth-sd-jwt-vc-28 (the VC profile: ``vct``, ``aka_vcts``, ``cnf``,
+    ``status`` …; it builds on RFC 9901, and is IESG-approved with no RFC number yet)
 
 The same suite verifies a W3C VCDM credential secured as SD-JWT (VC-JOSE-COSE §3.2:
 ``vc+sd-jwt``, the draft-era ``vc+ld+json+sd-jwt``, or no ``typ``), accepted only as a
@@ -82,7 +82,7 @@ from .vc_jwt import (
 DEFAULT_LEEWAY_S = 60
 _HASHES = {"sha-256": hashlib.sha256, "sha-384": hashlib.sha384, "sha-512": hashlib.sha512}
 _DEFAULT_HASH = "sha-256"
-_ISSUER_TYP = "dc+sd-jwt"                       # an IETF SD-JWT VC (draft-19 §2.2.1)
+_ISSUER_TYP = "dc+sd-jwt"                       # an IETF SD-JWT VC (draft-28 §2.2.1)
 _KB_TYP = "kb+jwt"
 # W3C VC-JOSE-COSE §6.1.3 registers `vc+sd-jwt` for a VCDM payload, and verify() accepts
 # it only for one: a conforming payload, see _vcdm_nonconformity (#264, #275). The IETF
@@ -114,7 +114,7 @@ _MAX_DEPTH = 100
 # `status` makes an expired or revoked credential verify. issue() refuses them; verify()
 # rejects a presentation that discloses one, or a sub-claim of one. Withholding stays
 # undetectable, so the issuer-side refusal is the real fix.
-# draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3: these, "including any of their sub-claims", MUST
+# draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.3: these, "including any of their subclaims", MUST
 # NOT be selectively disclosed (only `sub` and `iat` MAY be).
 _SD_JWT_VC_NON_DISCLOSABLE = frozenset({
     "iss", "nbf", "exp", "cnf", "vct", "vct#integrity", "aka_vcts", "status"})
@@ -292,7 +292,7 @@ def _disclosure_refusal(name: Any, *, vcdm: bool) -> str | None:
     if not isinstance(name, str):
         return None
     if name in _SD_JWT_VC_NON_DISCLOSABLE:
-        return "draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3"
+        return "draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.3"
     if name in _OPENVC_NON_DISCLOSABLE:
         return "openvc enforces it on SD-JWT"
     if vcdm and name in _VCDM_VALIDITY_CLAIMS:
@@ -326,7 +326,7 @@ class VerifiedSdJwt:
 
 
 def _check_aka_vcts(payload: Mapping[str, Any]) -> None:
-    """draft-18 §2.2.2.2: ``aka_vcts``, when present, is a non-empty array of
+    """draft-28 §2.2.2.2: ``aka_vcts``, when present, is a non-empty array of
     additional types and MUST NOT contain the credential's ``vct``.
 
     Absent is fine — the claim is optional. ``expected_vct`` is deliberately
@@ -556,7 +556,7 @@ class SdJwtVcProofSuite:
         It refuses (``SdJwtError``, nothing signed) the claims a verifier needs to judge
         validity, since a holder could withhold them undetected: ``iss``, ``nbf``,
         ``exp``, ``cnf``, ``vct``, ``vct#integrity``, ``aka_vcts`` and ``status``
-        (draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3), ``credentialStatus`` and ``@context``,
+        (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.3), ``credentialStatus`` and ``@context``,
         and — when ``@context`` makes the payload a W3C VCDM credential — ``validFrom``,
         ``validUntil``, ``issuanceDate`` and ``expirationDate``. ``holder_jwk`` binds
         the credential to a holder key (``cnf``) for later key binding.
@@ -869,7 +869,7 @@ class SdJwtVcProofSuite:
                 raise SdJwtError(f"issuer JWT {shown} {nonconformity}")
         vct = unpacked.get("vct")
         if typ == _ISSUER_TYP and not (isinstance(vct, str) and vct):
-            # draft-19 §2.2.2.3: `vct` is REQUIRED and never disclosable, so a withheld
+            # draft-28 §2.2.2.3: `vct` is REQUIRED and never disclosable, so a withheld
             # disclosure of it is detectable: it is absent (like `iss`, without which the
             # issuer JWT never verified at all). §2.2.1: a `dc+sd-jwt` follows these rules
             # whatever else it carries, so a VCDM `@context` does not waive the `vct`

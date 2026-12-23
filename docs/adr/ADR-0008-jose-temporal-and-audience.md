@@ -179,8 +179,9 @@ Options considered:
 
 1. **Enforce when present (chosen).** It is what the RFC says, what D3 does for VC-JWT, and
    it shrinks what verifies only for credentials whose issuers signed an `aud`. The SD-JWT
-   VC draft (-19) gives the issuer JWT's `aud` no meaning of its own: it never mentions it,
-   and its §2.2.2.3 list of claims that must not be disclosable does not include it.
+   VC draft (-19 at the time, and still -28) gives the issuer JWT's `aud` no meaning of its
+   own: it never mentions it, and its §2.2.2.3 list of claims that must not be disclosable
+   does not include it.
 2. **Keep the behaviour and document the deviation.** Treat the credential as a bearer
    document and leave audience binding to the KB-JWT. Rejected for the reason D3 rejected it
    for VC-JWT: an issuer that restricts a credential to one relying party would have that

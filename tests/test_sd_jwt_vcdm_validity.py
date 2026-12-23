@@ -20,7 +20,7 @@ anywhere in it, for every typ (the lax ``_declares_vcdm``, on purpose: a holder 
 able to switch the window off by moving the URL out of first place). ``vc+sd-jwt`` is the
 W3C typ and is accepted only for such a payload (#264): the typ alone no longer reads as
 VCDM, and the pre-draft-06 IETF use of it (a ``vct`` but no VCDM ``@context``) is refused
-with ``SdJwtError``, as draft-ietf-oauth-sd-jwt-vc-19 dropped its transitional acceptance.
+with ``SdJwtError``, as draft-19 dropped its transitional acceptance.
 Since #275 a typ other than ``dc+sd-jwt`` also needs the base URL as the FIRST ``@context``
 entry (VCDM 2.0 §4.3) and a credential ``type``, so the "not first" payloads below reach
 the window only under ``dc+sd-jwt``, which has no such rule; under ``vc+sd-jwt`` they are

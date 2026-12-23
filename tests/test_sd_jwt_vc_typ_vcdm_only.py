@@ -4,16 +4,16 @@ payload with a VCDM base ``@context`` (#264), which has to be a conforming VCDM 
 (#275: the base URL first, a credential ``type``), and the ``dc+sd-jwt`` typ always needs a
 ``vct`` (#272).
 
-draft-ietf-oauth-sd-jwt-vc-19 §2.2.1 types an IETF SD-JWT VC ``dc+sd-jwt`` and dropped the
-transitional acceptance of the ``vc+sd-jwt`` that drafts before 06 used. W3C VC-JOSE-COSE
-§6.1.3 registers ``vc+sd-jwt`` for a VCDM payload, and for nothing else. Before 1.33.0
+draft-ietf-oauth-sd-jwt-vc-28 §2.2.1 types an IETF SD-JWT VC ``dc+sd-jwt``; draft-19 dropped
+the transitional acceptance of the ``vc+sd-jwt`` that drafts before 06 used. W3C
+VC-JOSE-COSE §6.1.3 registers ``vc+sd-jwt`` for a VCDM payload, and for nothing else. Before 1.33.0
 openvc took the typ itself as a VCDM signal: ``vc+sd-jwt`` with no ``vct`` counted as VCDM.
 That was a hole, not a leniency:
 
 * **The REQUIRED ``vct`` could be skipped.** A token typed ``vc+sd-jwt`` with no ``vct`` (or
   with a ``vct`` the issuer made disclosable and the holder withheld) verified as
   ``vcdm=True, vct=None``, where the same payload typed ``dc+sd-jwt`` is refused
-  (draft-19 §2.2.2.3). Under an OpenID4VP ``dc+sd-jwt`` query without ``vct_values`` it
+  (draft-28 §2.2.2.3). Under an OpenID4VP ``dc+sd-jwt`` query without ``vct_values`` it
   answered the query.
 * **A VCDM verdict nobody signed up for.** Such an IETF payload was held to the VCDM window
   and issuer / id / subject reconciliation, reading its own vocabulary as VC properties.
@@ -22,7 +22,7 @@ The rule now: ``vc+sd-jwt`` needs a VCDM base context (``@context``, never discl
 so the verdict rests on issuer-signed plaintext) and is refused (``SdJwtError``) without
 one, a ``vct`` or none. The other direction (#272): a ``dc+sd-jwt`` needs a non-empty
 string ``vct`` (``ClaimsInvalid``) whether or not it carries a VCDM ``@context``, because the
-typ says the payload follows the SD-JWT VC rules (draft-19 §2.2.1), and those make ``vct``
+typ says the payload follows the SD-JWT VC rules (draft-28 §2.2.1), and those make ``vct``
 REQUIRED (§2.2.2.3). One that has both verifies as VCDM, window and consistency checks
 included. A ``vc+sd-jwt`` that carries a VCDM context *first* and a credential ``type`` is
 still VCDM, with or without ``vct``, with the validity window. "Carries" is the lax test of
@@ -225,7 +225,7 @@ def test_a_vct_that_is_not_a_non_empty_string_does_not_rescue_a_vc_sd_jwt(run, f
 
 
 def test_vct_less_dc_sd_jwt_still_needs_a_vct(run, form):
-    # The IETF typ keeps its own rule (draft-19 §2.2.2.3), a different error class.
+    # The IETF typ keeps its own rule (draft-28 §2.2.2.3), a different error class.
     with pytest.raises(ClaimsInvalid, match=NEEDS_VCT):
         run(form(_mint(_vct_less(), typ="dc+sd-jwt")), None)
 
@@ -298,7 +298,7 @@ def test_a_withheld_vct_on_a_dc_sd_jwt_is_still_missing(run, form):
 @pytest.mark.parametrize("typ", ["vc+sd-jwt", "dc+sd-jwt"])
 def test_a_presented_disclosable_vct_is_refused_as_a_disclosure(run, form, typ):
     # The other half: not withheld, but still not allowed to be selectively disclosed
-    # (draft-19 §2.2.2.3), whatever the typ.
+    # (draft-28 §2.2.2.3), whatever the typ.
     with pytest.raises(SdJwtError, match="'vct' is selectively disclosed"):
         run(form(_mint(_ietf(), typ=typ, disclose=["vct"])), None)
 
@@ -426,7 +426,7 @@ def test_a_withheld_context_leaves_a_vc_sd_jwt_refused(run):
 # --------------------------------------------------------------------------- #
 
 def test_a_dc_sd_jwt_with_a_vcdm_context_and_no_vct_is_refused(run, form):
-    # draft-19 §2.2.1: the typ says the payload follows the SD-JWT VC rules, and §2.2.2.3
+    # draft-28 §2.2.1: the typ says the payload follows the SD-JWT VC rules, and §2.2.2.3
     # makes vct REQUIRED there. A VCDM @context used to waive it; it does not any more.
     with pytest.raises(ClaimsInvalid, match=NEEDS_VCT):
         run(form(_mint(_vcdm(), typ="dc+sd-jwt")), None)
@@ -515,7 +515,7 @@ def test_openid4vp_dc_sd_jwt_query_refuses_a_vcdm_credential_secured_as_vc_sd_jw
         claims, vct_values):
     # #272: the pipeline names every SD-JWT "sd-jwt-vc", a W3C VCDM credential secured as
     # `vc+sd-jwt` included. The dc+sd-jwt format is the IETF SD-JWT VC, whose issuer JWT is
-    # typed `dc+sd-jwt` (draft-19 §2.2.1): the W3C credential does not answer the query,
+    # typed `dc+sd-jwt` (draft-28 §2.2.1): the W3C credential does not answer the query,
     # even with a vct that matches `meta.vct_values`.
     with pytest.raises(VpTokenMalformed, match="must be an IETF SD-JWT VC") as excinfo:
         _answer(_present(claims, typ="vc+sd-jwt"), vct_values=vct_values)

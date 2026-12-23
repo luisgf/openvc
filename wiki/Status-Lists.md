@@ -7,10 +7,10 @@ encodings behind **one interface** — the W3C
 [Bitstring Status List](https://www.w3.org/TR/vc-bitstring-status-list/)
 (a W3C Recommendation since 2025-05) and
 the IETF [Token Status List](https://datatracker.ietf.org/doc/draft-ietf-oauth-status-list/)
-(draft-21, IESG-approved and in the RFC Editor queue as of 2026-07) — and can
-**check and issue** either. The Token Status List codec is pinned byte-for-byte to
-the draft's §4.1 worked examples, and the Bitstring codec to the W3C REC's own
-`encodedList` example (plus a third-party Digital Bazaar vector).
+(draft-ietf-oauth-status-list-22, IESG-approved and in the RFC Editor queue as of
+2026-12) — and can **check and issue** either. The Token Status List codec is pinned
+byte-for-byte to the draft's §4.2 worked examples, and the Bitstring codec to the W3C
+REC's own `encodedList` example (plus a third-party Digital Bazaar vector).
 
 The Bitstring `encodedList` is **multibase**-encoded (a leading `u`, base64url) as the
 REC mandates: `decode_bitstring` consumes real W3C lists that carry the `u` prefix and
@@ -334,6 +334,11 @@ and read `result.status.revoked`; suspension still rejects. See
   openvc decodes (2^27 statuses) is a typed `StatusListError` — even under
   `require_status=False`: a malformed entry of a recognised type is never
   skipped. In `verify_many` it fails only that item.
+- **Unknown members of an IETF reference are ignored**: `idx` and `uri` are the minimum a
+  `status_list` object carries (§6.2 of the draft for JSON, §6.3 for the CBOR
+  `StatusListInfo`), so any other member is allowed and changes nothing. The pipeline reads
+  the reference from JWT and SD-JWT credentials. For a CWT you decoded yourself, pass
+  `{"status": <its Status map>}` to `openvc.status.parse_token_status_ref`, the same parser.
 - **No unreadable `credentialStatus` member is skipped**: an array member that is not
   an object (an array, a string reference, `null`, a number) and an entry with no
   `type` (`{"id": X}`, an `{"@list": [...]}` object) are a typed `StatusListError`,

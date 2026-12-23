@@ -1,9 +1,9 @@
 """
 tests/test_type_metadata.py — SD-JWT VC Type Metadata verifier (#21).
 
-Pins the draft-ietf-oauth-sd-jwt-vc-18 §4 processing to the draft's own Appendix A.2
+Pins the draft-ietf-oauth-sd-jwt-vc-28 §5 processing to the draft's own Appendix A.2
 worked example (the "Betelgeuse education credential" — payload + Type Metadata
-`claims`; Appendix B.2 in draft-17), the DCQL-style `path` engine (§4.6.1), and the
+`claims`), the DCQL-style `path` engine (§5.6.1), and the
 fail-closed guards: `vct#integrity` (W3C SRI over the raw bytes), the `vct` identity
 check, and the `extends` chain (integrity per link + cycle/depth bound).
 
@@ -33,7 +33,7 @@ from openvc.type_metadata import (
 VCT = "https://betelgeuse.example.com/education_credential/v42"
 PARENT_VCT = "https://galaxy.example.com/galactic-education-credential/v2"
 
-# Figure 28 — the processed SD-JWT VC payload the Type Metadata validates.
+# Figure 29 — the processed SD-JWT VC payload the Type Metadata validates.
 PAYLOAD = {
     "vct": VCT,
     "name": "Zaphod Beeblebrox",
@@ -44,7 +44,7 @@ PAYLOAD = {
                 {"field_of_study": "Quantum Mechanics", "date_awarded": "2016-07-25"}],
 }
 
-# Figure 29 — the `claims` metadata (paths + mandatory/sd), verbatim shape.
+# Figure 30 — the `claims` metadata (paths + mandatory/sd), verbatim shape.
 CLAIMS = [
     {"path": ["name"], "sd": "always", "mandatory": True},
     {"path": ["address"], "sd": "always"},
@@ -70,11 +70,11 @@ def _store_resolver(store):
 
 
 # --------------------------------------------------------------------------- #
-# the draft-18 worked example (Appendix A.2; B.2 in -17)
+# the draft's worked example (Appendix A.2)
 # --------------------------------------------------------------------------- #
 
 def test_worked_example_claims_validate():
-    _validate_claims(PAYLOAD, CLAIMS)                     # Figure 28 satisfies Figure 29
+    _validate_claims(PAYLOAD, CLAIMS)                     # Figure 29 satisfies Figure 30
 
 
 def test_full_resolution_with_integrity_and_extends():
@@ -102,7 +102,7 @@ def test_child_claim_overrides_parent_by_path():
 
 
 # --------------------------------------------------------------------------- #
-# the DCQL-style path engine (§4.6.1)
+# the DCQL-style path engine (§5.6.1)
 # --------------------------------------------------------------------------- #
 
 def test_path_engine_selects():

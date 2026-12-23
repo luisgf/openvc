@@ -4,6 +4,31 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Changed
+
+- **The SD-JWT VC and Token Status List citations now name the texts the IESG approved,
+  `draft-ietf-oauth-sd-jwt-vc-28` and `draft-ietf-oauth-status-list-22`**
+  ([#127](https://github.com/luisgf/openvc/issues/127)). Both are in the RFC Editor queue
+  with no RFC number yet, so #127 stays open for the swap to the RFCs. This entry changes no
+  verdict: the one run-time difference is the revision named in the `SdJwtError` that refuses
+  to make a claim such as `exp` disclosable.
+  - **Sections.** The tree cited three revisions (-18, -19 and status list -21). SD-JWT VC
+    gained a new §3 in -19, so every section after §2 moved by one: Type Metadata is §5,
+    integrity §6, circular `extends` §7.4. The published `lst` examples the codec is pinned
+    to are in §4.2 of the status list draft, not §4.1.
+  - **The drift alarm holds the pin.** `test_conformance_vectors.py` names the two revisions
+    once and fails when the source, tests, examples, README, wiki or `docs/` cite either
+    draft at another one.
+  - **Checked against the new texts and already so**, now with a test each: the claims that
+    must not be disclosed (§2.2.2.3), a `cnf` with no `sub` (§2.2.2.3.1), and a CBOR
+    `StatusListInfo` with members openvc does not know (status list §6.3, read from the
+    draft's own CWT example).
+  - **Written down.** `x5c` issuer trust is stricter than §2.5: the draft leaves it to the
+    recipient whether `iss` must be bound to the leaf certificate, and openvc always
+    requires it ([wiki](https://github.com/luisgf/openvc/wiki/SD-JWT-VC#x509-x5c-issuer-trust)).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
