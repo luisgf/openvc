@@ -197,6 +197,11 @@ def ess_hash(value: bytes) -> bytes:
     return der(SEQUENCE, der(OCTET_STRING, value))
 
 
+def sha1(octets: bytes) -> bytes:
+    """What named a certificate before ESSCertIDv2. The reader is only given it to refuse it."""
+    return hashlib.sha1(octets, usedforsecurity=False).digest()
+
+
 def signing_certificate(*certificates: bytes, tail: bytes = b"") -> bytes:
     return attribute("signing-certificate-v2",
                      der(SEQUENCE, der(SEQUENCE, *certificates), tail))
@@ -396,8 +401,8 @@ SIGNED: list[tuple[str, dict[str, bytes | None], type[Exception], str]] = [
     ("signing certificate missing", {"signing_certificate_v2": None},
      CmsError, "no signed signing-certificate-v2"),
     ("signing certificate of version 1 (SHA-1) only",
-     {"signing_certificate_v2": attribute("signing-certificate", der(SEQUENCE, der(
-         SEQUENCE, ess_certificate(A.der, digest=hashlib.sha1))))},
+     {"signing_certificate_v2": attribute(
+         "signing-certificate", der(SEQUENCE, der(SEQUENCE, ess_hash(sha1(A.der)))))},
      CmsError, "no signed signing-certificate-v2"),
     ("signing certificate of another certificate",
      {"signing_certificate_v2": signing_certificate(ess_certificate(B.der))},
@@ -411,8 +416,7 @@ SIGNED: list[tuple[str, dict[str, bytes | None], type[Exception], str]] = [
          A.der, hash_algorithm=algorithm(SHA512), digest=hashlib.sha512))},
      CmsError, "hash algorithm is not SHA-256"),
     ("signing certificate SHA-1 hash with no algorithm named",
-     {"signing_certificate_v2": signing_certificate(
-         ess_certificate(A.der, digest=hashlib.sha1))},
+     {"signing_certificate_v2": signing_certificate(ess_hash(sha1(A.der)))},
      NodeListSignatureError, "names another certificate"),
     *((f"signing certificate hash {case}",
        {"signing_certificate_v2": signing_certificate(ess_hash(value))},
@@ -808,8 +812,7 @@ def _with_key(key: Any) -> bytes:
     None, "", b"", 5, SEAL_CERT, SEAL_CERT_PEM, SEAL_CERT_PEM.decode(), bytearray(SEAL_CERT_DER),
     SEAL_CERT_DER[:-1], SEAL_CERT_DER + b"\x00", b"\x30\x03\x02\x01\x01", SEAL,
     b"\x30" * (_cms.MAX_CERTIFICATE_BYTES + 1), _with_key(CA_KEY),
-    _with_key(ed25519.Ed25519PrivateKey.generate()),
-    _with_key(rsa.generate_private_key(public_exponent=65537, key_size=1024)),
+    _with_key(ed25519.Ed25519PrivateKey.generate()), raw_certificate(n=(1 << 1024) - 1),
     raw_certificate(n=(1 << 2047) - 1), raw_certificate(n=(1 << 8193) - 1),
     raw_certificate(e=1), raw_certificate(e=2), raw_certificate(e=65536),
     raw_certificate(key_type=algorithm(PSS)),
