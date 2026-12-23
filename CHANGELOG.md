@@ -4,6 +4,18 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **A document is hashed once per integrity check, not once per option of the value**
+  ([#483](https://github.com/luisgf/openvc/issues/483)). `digestSRI`, `vct#integrity` and
+  `extends#integrity` can list any number of `<alg>-<hash>` options. On v1.39.0 each option of
+  the strongest algorithm hashed the whole document again, so 1 000 of them (12 KB) over 1 MiB
+  took 0.7 s; they now take about 1 ms. No verdict changes. The error for a value with
+  nothing to compare now cuts one longer than 200 characters instead of repeating it whole
+  (`test_integrity_hash_once.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
