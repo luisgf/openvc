@@ -15,6 +15,26 @@ valid-but-unrelated certificate cannot vouch for an arbitrary issuer:
 result = verify_credential(token, x5c_trust_anchors=my_trusted_roots)
 ```
 
+The leaf is the credential signer, and two rules apply to it beyond path
+validation:
+
+- A `keyUsage`, when the certificate has one, must allow signing (critical or not). On the
+  `x5c` lane that is `digitalSignature` or `contentCommitment`: an EU seal certificate, the
+  kind that signs a qualified attestation, may carry the second alone (ETSI EN 319 412-3,
+  TS 119 412-6). An mdoc `x5chain` document signer needs `digitalSignature`.
+- On the `x5c` lane the leaf must not be a CA certificate (`basicConstraints
+  CA:TRUE`), so a self-signed root sent as the whole chain is refused. So is a test
+  certificate from `openssl req -x509` pinned as its own anchor: it is `CA:TRUE` by
+  default.
+
+`validate_cert_chain` on its own applies neither rule.
+
+**openvc does not check certificate revocation** (no CRL, no OCSP) for any certificate it
+validates: `x5c`, `x5chain`, trust lists, registration and access certificates. A revoked
+certificate stays accepted until it expires or its anchor is removed. A deployment that
+needs revocation has to check the certificates' CRL or OCSP status itself and refuse the
+credential, or remove the affected anchor.
+
 ## EU Trusted Lists (eIDAS / EUDI)
 
 `openvc.trustlist` turns the European Commission's **List of Trusted Lists**

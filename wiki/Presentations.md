@@ -524,7 +524,8 @@ defines:
 
 - **Issuer data authentication** — the `IssuerAuth` `COSE_Sign1` over the Mobile
   Security Object; the document-signer `x5chain` (COSE label 33) path-validated to a
-  caller-provided **IACA** trust anchor, carrying the document-signer EKU, and sharing
+  caller-provided **IACA** trust anchor, carrying the document-signer EKU (and, if it has
+  a `keyUsage`, asserting `digitalSignature`), and sharing
   that anchor's subject `countryName` (and `stateOrProvinceName`, when both carry it —
   ISO 18013-5 §9.3.3; a DS issued under one country's IACA cannot vouch for another); the
   MSO `docType` and `validityInfo` window; and, for every disclosed element, the

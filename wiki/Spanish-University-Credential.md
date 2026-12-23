@@ -95,4 +95,5 @@ route, and **EBSI TIR** is the DC4EU/ecosystem route. A verifier can require eit
   x5c=…)`, [#94](https://github.com/luisgf/openvc/issues/94)), so `verify_credential(...,
   x5c_trust_anchors=…)` anchors the issuer and verifies the credential in a single call — as
   the example does. The leaf certificate's key must be the issuer's signing key and `iss`
-  must be in its SAN, or verification fails closed.
+  must be in its SAN, its `keyUsage`, if it has one, must allow signing, and it must not be a
+  CA certificate, or verification fails closed.

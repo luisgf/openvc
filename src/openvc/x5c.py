@@ -7,13 +7,19 @@ base64url) DER certificates, leaf first. This validates that chain to a
 **caller-provided** set of trust anchors and returns the leaf's public key as a
 JWK for the signature check.
 
-Two things make this safe:
+Three things make this safe:
 
 * **Path validation** (signatures, validity window, name chaining, and
   ``basicConstraints`` on CA certs) is done by ``cryptography``'s X.509 verifier —
   which *refuses* to skip ``basicConstraints``, so a non-CA cert cannot be smuggled
-  in as an intermediate. Only the TLS-specific EKU requirement is relaxed (a VC
-  issuer cert is not a TLS server/client cert). Requires ``cryptography >= 45``.
+  in as an intermediate. The end-entity profile is relaxed (a VC issuer cert is not
+  a TLS server/client cert). Requires ``cryptography >= 45``.
+* **Signer leaf** — path validation does not read the leaf's ``keyUsage`` or
+  ``basicConstraints``, so openvc does: a ``KeyUsage``, when present, must assert
+  ``digitalSignature`` or ``contentCommitment`` (``x5c``), or ``digitalSignature`` (mdoc
+  ``x5chain``), and an ``x5c`` leaf must not be a CA certificate.
+  :func:`validate_cert_chain` alone applies neither rule. Revocation (CRL / OCSP) is not
+  checked.
 * **Issuer binding** — the token's ``iss`` must appear in the leaf certificate's
   Subject Alternative Name (a matching URI, or a DNS name equal to the ``iss``
   host). Without it, a holder of *any* certificate under a trusted anchor could
@@ -184,6 +190,36 @@ def _check_issuer_binding(leaf: Any, iss: str) -> None:
     raise X5cError(f"issuer {iss!r} is not in the x5c leaf certificate's SAN (not bound)")
 
 
+def _require_signer_leaf(leaf: Any, *, mdoc: bool) -> None:
+    """What ``ee_policy=permit_all`` leaves unchecked on a credential signer (#399).
+
+    A ``KeyUsage``, when present, allows signing content (absent restricts nothing, RFC 5280
+    §4.2.1.3). On the ``x5c`` lane that is ``digitalSignature`` or ``contentCommitment``: the
+    second alone is what ETSI EN 319 412-3 recommends for a seal certificate, the kind that
+    signs a qualified attestation (TS 119 412-6). An mdoc document signer needs
+    ``digitalSignature`` (ISO 18013-5 Annex B). And an ``x5c`` leaf is not a CA certificate."""
+    from cryptography import x509
+    from cryptography.x509.oid import ExtensionOID
+    try:
+        usage = leaf_extension_value(leaf, ExtensionOID.KEY_USAGE, "KeyUsage")
+    except x509.ExtensionNotFound:
+        pass
+    else:
+        if mdoc and not usage.digital_signature:
+            raise X5cError("x5c leaf certificate keyUsage does not allow digitalSignature")
+        if not (usage.digital_signature or usage.content_commitment):
+            raise X5cError("x5c leaf certificate keyUsage allows neither digitalSignature nor "
+                           "contentCommitment")
+    if mdoc:
+        return
+    try:
+        basic = leaf_extension_value(leaf, ExtensionOID.BASIC_CONSTRAINTS, "BasicConstraints")
+    except x509.ExtensionNotFound:
+        return
+    if basic.ca:
+        raise X5cError("x5c leaf certificate is a CA certificate, not a credential signer")
+
+
 def _leaf_p256_jwk(leaf: Any, *, allow_pq: bool = False) -> dict[str, Any]:
     from cryptography.hazmat.primitives.asymmetric import ec
     pub = _leaf_public_key(leaf)
@@ -217,8 +253,8 @@ def validate_cert_chain(
     to one of *trust_anchors* at *now* — the shared X.509 core behind both the JOSE
     ``x5c`` path and the mdoc IssuerAuth adapter (ADR-0005 D5). Checks chain signatures,
     validity windows, name chaining and ``basicConstraints`` (``cryptography`` refuses to
-    skip the latter, so a non-CA cert cannot be smuggled in as an intermediate); only the
-    TLS-specific EKU is relaxed (a VC/mdoc signer cert is not a TLS server cert). Raises
+    skip the latter, so a non-CA cert cannot be smuggled in as an intermediate); the
+    end-entity profile is relaxed (a VC/mdoc signer cert is not a TLS server cert). Raises
     :class:`X5cError` on any failure; returns ``None`` on success.
 
     *allow_pq* (**EXPERIMENTAL**, ADR-0010 D5; exactly ``True`` or ``False``): without it
@@ -262,7 +298,8 @@ def _validate_to_anchor(
                            "needs allow_pq=True")
 
     # webpki CA policy keeps basicConstraints/path checks strict; permit_all on the
-    # end-entity relaxes only the TLS EKU a VC / mdoc signer cert would not carry.
+    # end-entity drops the TLS EKU a VC / mdoc signer cert would not carry, and with it any
+    # keyUsage / basicConstraints check on the leaf (see _require_signer_leaf).
     builder = (
         PolicyBuilder().store(Store(anchors)).time(utc_instant(now, error=X5cError))
         .extension_policies(
@@ -293,22 +330,25 @@ def resolve_x5c_key(
     allow_pq: bool = False,
 ) -> dict[str, Any]:
     """Validate the *x5c* chain (leaf first) against *trust_anchors* (trusted root
-    ``x509.Certificate`` objects), confirm the leaf is bound to *iss* via its SAN,
-    and return the leaf's public key as an EC P-256 JWK.
+    ``x509.Certificate`` objects), require a signing leaf (a ``KeyUsage``, when present,
+    asserts ``digitalSignature`` or ``contentCommitment``; not a CA certificate, so a
+    self-signed root sent as the whole chain is refused), confirm the leaf is bound to *iss*
+    via its SAN, and return the leaf's public key as an EC P-256 JWK.
 
     *allow_pq* (**EXPERIMENTAL**, ADR-0010 D5) also accepts an ML-DSA leaf and returns its
     ``AKP`` JWK, and lets the chain use ML-DSA; the caller's JOSE verifier must itself have
     opted in to ``ML-DSA-*``. Without it any ML-DSA certificate in the chain is refused, and
     an ML-DSA anchor not used, before path validation.
 
-    Raises :class:`X5cError` on a malformed chain, a path-validation failure, an
-    unbound issuer, or a non-P-256 (and, with *allow_pq*, non-ML-DSA) leaf key."""
+    Raises :class:`X5cError` on a malformed chain, a path-validation failure, a refused
+    leaf, an unbound issuer, or a non-P-256 (and, with *allow_pq*, non-ML-DSA) leaf key."""
     _require_flag(allow_pq)
     chain = load_x5c_chain(x5c)
     # the leaf key type is checked against the flag before any chain crypto
     jwk = _leaf_p256_jwk(chain[0], allow_pq=allow_pq)
     validate_cert_chain(chain[0], chain[1:], trust_anchors=trust_anchors, now=now,
                         allow_pq=allow_pq)
+    _require_signer_leaf(chain[0], mdoc=False)
     _check_issuer_binding(chain[0], iss)
     return jwk
 
@@ -499,9 +539,11 @@ def resolve_mdoc_signer(
     "the DS cert chains to a trusted IACA root" (ISO 18013-5 §9.1.2), the DS carries the
     document-signer EKU (Annex B), and — §9.3.3 — the DS subject ``countryName`` equals the
     matched IACA's (mandatory on both) and so does ``stateOrProvinceName`` when both carry
-    it. The ``docType`` and ``validityInfo`` are bound against the MSO by the mdoc verifier,
-    not the certificate. Raises :class:`X5cError` on a malformed chain, a path-validation
-    failure, a missing DS EKU, a country / state mismatch, or an unusable leaf key.
+    it. A DS ``KeyUsage``, when present, must assert ``digitalSignature``. The ``docType`` and
+    ``validityInfo`` are bound against the MSO by the mdoc verifier, not the certificate.
+    Raises :class:`X5cError` on a malformed chain, a path-validation failure, a missing DS EKU,
+    a key usage without ``digitalSignature``, a country / state mismatch, or an unusable leaf
+    key.
 
     *allow_pq* (**EXPERIMENTAL**, ADR-0010 D5) also accepts an ML-DSA document-signer key
     and returns it as an ``AKP`` JWK, and lets the chain use ML-DSA. Without it an ML-DSA
@@ -514,6 +556,7 @@ def resolve_mdoc_signer(
     anchor = _validate_to_anchor(chain[0], chain[1:], trust_anchors=trust_anchors, now=now,
                                  allow_pq=allow_pq)
     _require_mdoc_ds_eku(chain[0])
+    _require_signer_leaf(chain[0], mdoc=True)
     ds_subject = _subject_attributes(chain[0], "document-signer")
     anchor_subject = _subject_attributes(anchor, "IACA anchor")
     _require_same_country_and_state(ds_subject, anchor_subject)
