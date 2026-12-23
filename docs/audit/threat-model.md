@@ -1000,6 +1000,11 @@ items marked **✅ Resolved** have since been fixed and stay here as an audit tr
   resource use, not third-party reachability).
 - Anything an **injected** resolver does after openvc hands it a URL, if the
   caller supplies a custom one instead of the guarded default.
+- Which issuer may issue which **type** of credential. openvc verifies who signed and reports
+  `issuer`, `vct` and `aka_vcts`; whether that issuer is accepted for the type asked for is
+  the caller's decision. `verify_vp_token` matches a DCQL `vct_values` against `vct` or
+  `aka_vcts`, so a caller that looks the issuer up by `raw.vct` can accept, for the requested
+  type, an issuer it trusts only for another one.
 - Side-channels in the underlying `cryptography` / `pyjwt` primitives.
 - EBSI **write/onboarding**; OpenID4VP **request generation**; ISO mdoc **issuance /
   proximity / COSE signing** — all out of scope by design (see

@@ -306,11 +306,16 @@ def verify_vp_token(
 
     A Credential Query's DCQL constraint on the credential type is enforced per format:
     ``meta.vct_values`` (``dc+sd-jwt``), ``meta.doctype_value`` (``mso_mdoc``) and
-    ``meta.type_values`` (``jwt_vc_json`` / ``ldp_vc``). For ``type_values`` **every**
-    credential the presentation embeds must have, among its fully expanded types, all the
-    IRIs of at least one alternative (OpenID4VP 1.0 §B.1.1), else ``ClaimsInvalid``. The
-    types are expanded with JSON-LD against the credential's own ``@context``, so the
-    query names IRIs: ``VerifiableCredential`` expands to
+    ``meta.type_values`` (``jwt_vc_json`` / ``ldp_vc``). For ``vct_values`` the credential's
+    ``vct``, or one of the additional types its issuer lists in ``aka_vcts``, must be one of
+    the values (SD-JWT VC draft-28 §2.2.2.2), else ``ClaimsInvalid``; before 1.40.0 only
+    ``vct`` was read. ``raw.vct`` may then be a type the query did not name. A type the token
+    does not list never matches, whatever its Type Metadata ``extends``.
+
+    For ``type_values`` **every** credential the presentation embeds must have, among its
+    fully expanded types, all the IRIs of at least one alternative (OpenID4VP 1.0 §B.1.1),
+    else ``ClaimsInvalid``. The types are expanded with JSON-LD against the credential's own
+    ``@context``, so the query names IRIs: ``VerifiableCredential`` expands to
     ``https://www.w3.org/2018/credentials#VerifiableCredential``, while a term no context
     defines stays as written. Expanding needs the ``[data-integrity]`` extra (``pyld``)
     and every context the credential cites — only the VCDM 2.0 context is bundled. A
@@ -325,7 +330,8 @@ def verify_vp_token(
     format, are not read. A well-formed ``type_values`` needs ``pyld`` only when its
     query is answered.
     Like ``vct_values``, the check selects the right credential type, not a trusted
-    issuer: check each result's ``issuer`` yourself.
+    issuer: check each result's ``issuer`` yourself, against the type you asked for and not
+    against ``raw.vct``. An issuer you accept for another type can list yours in ``aka_vcts``.
 
     Every Presentation is cryptographically holder-bound (the KB-JWT for
     ``dc+sd-jwt``, the holder signature for ``jwt_vc_json`` and ``ldp_vc``, the
@@ -1000,7 +1006,7 @@ def _verify_sd_jwt_vc(
         raise VpTokenMalformed(
             f"a {FORMAT_SD_JWT_VC} Presentation for {query_id!r} must be an IETF SD-JWT VC "
             f"(issuer JWT typ {FORMAT_SD_JWT_VC!r}, got {safe_repr(issuer_typ)})")
-    _check_vct(query_id, vct_values, getattr(result.raw, "vct", None))
+    _check_vct(query_id, vct_values, result.raw)
     # The caller's own switch (#378): the SD-JWT VC must carry a KB-JWT bound to this
     # exchange, whatever the query's flag says. A present KB-JWT is verified against the
     # audience + nonce even when the query waived binding (require_key_binding=False), so
@@ -1464,7 +1470,7 @@ def _dcql_meta(query_id: str, query: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _vct_values(query_id: str, query: Mapping[str, Any]) -> list[str] | None:
-    # DCQL meta.vct_values constrains the acceptable SD-JWT VC type(s) (§6.3.1). Absent
+    # DCQL meta.vct_values constrains the acceptable SD-JWT VC type(s) (§B.3.5). Absent
     # means no constraint; a present value that is not a non-empty array of strings (an
     # explicit null included) fails safe (VpTokenMalformed) rather than silently widening.
     meta = _dcql_meta(query_id, query)
@@ -1479,15 +1485,21 @@ def _vct_values(query_id: str, query: Mapping[str, Any]) -> list[str] | None:
     return vct_values
 
 
-def _check_vct(query_id: str, vct_values: list[str] | None, vct: str | None) -> None:
+def _check_vct(query_id: str, vct_values: list[str] | None, raw: Any) -> None:
     # If the query named vct_values (parsed before the presentation was verified), the
-    # disclosed vct MUST be one of them — the "right credential".
+    # credential MUST be of one of those types — the "right credential". It is of the type
+    # its `vct` names and of each one its issuer lists in `aka_vcts` (draft-28 §2.2.2.2). The
+    # suite has checked that claim: an array of strings, never from a Disclosure. A type that
+    # only the `extends` of Type Metadata reaches is not to be assumed, so it does not count.
     if vct_values is None:
         return
-    if vct not in vct_values:
-        raise ClaimsInvalid(
-            f"Credential Query {query_id!r}: vct {vct!r} is not one of the requested "
-            f"vct_values")
+    vct = getattr(raw, "vct", None)
+    claims = getattr(raw, "claims", None) or {}
+    if vct in vct_values or any(aka in vct_values for aka in claims.get("aka_vcts") or ()):
+        return
+    raise ClaimsInvalid(
+        f"Credential Query {query_id!r}: neither vct {vct!r} nor any of its aka_vcts is one "
+        f"of the requested vct_values")
 
 
 def _type_values(query_id: str, query: Mapping[str, Any]) -> list[list[str]] | None:

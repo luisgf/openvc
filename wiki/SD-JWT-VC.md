@@ -140,6 +140,10 @@ verifier that asked for `urn:example:eudi:pid` and received
 `urn:example:eudi:pid:aendgard:1` with that URN in `aka_vcts` still has to make
 that comparison itself.
 
+An OpenID4VP query does count them: `meta.vct_values` matches `vct` or any type in `aka_vcts`
+([Presentations](Presentations#additional-types-aka_vcts), which also says how to check the
+issuer in that case).
+
 **Wire form.** A presentation is `<issuer-jwt>~<disclosure>~…~<disclosure>~<kb-jwt or empty>`
 (RFC 9901 §4): every disclosure is a non-empty base64url segment. An empty segment between
 the issuer JWT and the last one (`<jwt>~d1~~d2~`, `<jwt>~~`) is refused with `MalformedToken`,

@@ -112,4 +112,8 @@ DIDs and outcomes — so enabling them does not widen the attack surface. See th
   party is reachable).
 - Anything an **injected** resolver does after openvc hands it a URL, if the caller
   supplies a custom one instead of the guarded default.
+- Which issuer may issue which **type** of credential. openvc verifies who signed and reports
+  `issuer`, `vct` and `aka_vcts`; whether that issuer is accepted for the type you asked for is
+  your decision ([why the type asked for, and not
+  `vct`](Presentations#additional-types-aka_vcts)).
 - Side-channels in the underlying `cryptography` / `pyjwt` primitives.
