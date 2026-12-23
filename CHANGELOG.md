@@ -4,6 +4,22 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.40.0] — unreleased
+
+### Added
+
+- **`VerificationResult.issuer_certificate_pem`: the certificate that vouched for the issuer's
+  key** ([#127](https://github.com/luisgf/openvc/issues/127)). When the key of a VC-JWT or an
+  SD-JWT VC came from an `x5c` chain, the result holds the leaf of that chain in PEM, once it
+  validated to `x5c_trust_anchors` and was bound to `iss`. A caller that needed the
+  organisation it names, or its revocation status, had to take the certificate from the
+  header, where nothing is validated.
+  - It is `None` when the key came from anywhere else, also when the token carries an `x5c`
+    that was not used. `issuer` is still the `iss`
+    ([wiki](https://github.com/luisgf/openvc/wiki/Trust#which-certificate-it-was-issuer_certificate_pem)).
+  - The field is the last one of the dataclass and has a default. It is text, so a result can
+    still be pickled and dumped to JSON.
+
 ## [1.39.1] — unreleased
 
 ### Security

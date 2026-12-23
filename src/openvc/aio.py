@@ -248,7 +248,7 @@ async def _verify_vc_jwt_async(
 
     suite = VcJwtProofSuite(leeway_s=policy.leeway_s, allow_pq=policy.allow_pq)
     iss, kid = suite.peek_issuer(token)
-    jwk = await _resolve_jose_key_with_x5c_async(
+    jwk, certificate = await _resolve_jose_key_with_x5c_async(
         token, iss, kid, sd_jwt=False, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
         x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
@@ -265,7 +265,7 @@ async def _verify_vc_jwt_async(
         format=FORMAT_VC_JWT, credential=verified.credential, claims=verified.claims,
         issuer=verified.issuer, subject=verified.subject, status=status,
         schema=schema, raw=verified,
-        expired=verified.expired)
+        expired=verified.expired, issuer_certificate_pem=certificate)
 
 
 async def _verify_sd_jwt_async(
@@ -277,7 +277,7 @@ async def _verify_sd_jwt_async(
 
     suite = SdJwtVcProofSuite(leeway_s=policy.leeway_s, allow_pq=policy.allow_pq)
     iss, kid = suite.peek_issuer(sd_jwt)
-    jwk = await _resolve_jose_key_with_x5c_async(
+    jwk, certificate = await _resolve_jose_key_with_x5c_async(
         sd_jwt, iss, kid, sd_jwt=True, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
         x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
@@ -296,7 +296,7 @@ async def _verify_sd_jwt_async(
         format=FORMAT_SD_JWT_VC, credential=verified.claims, claims=verified.claims,
         issuer=verified.issuer, subject=_as_str(verified.claims.get("sub")),
         key_bound=verified.key_bound, status=status, schema=schema, raw=verified,
-        expired=verified.expired)
+        expired=verified.expired, issuer_certificate_pem=certificate)
 
 
 async def _verify_data_integrity_async(
@@ -337,7 +337,7 @@ async def _verify_data_integrity_async(
 async def _resolve_jose_key_with_x5c_async(
     token: str, iss: str, kid: str | None, *, sd_jwt: bool, resolver: Any,
     jwt_vc_issuer_fetch: Any, x5c_trust_anchors: Any, now: Any, allow_pq: bool = False,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], str | None]:
     """Async counterpart of ``_resolve_jose_key_with_x5c``. The x5c branch is pure
     CPU (chain validation, no I/O) and runs inline; the issuer/DID branch awaits."""
     if x5c_trust_anchors is not None:
@@ -346,14 +346,14 @@ async def _resolve_jose_key_with_x5c_async(
         header, _, _, _ = parse_compact(jws)
         x5c = header.get("x5c")
         if x5c:
-            from .x5c import X5cError, resolve_x5c_key
+            from .x5c import X5cError, _resolve_x5c_signer
             try:
-                return resolve_x5c_key(x5c, iss, trust_anchors=x5c_trust_anchors, now=now,
-                                       allow_pq=allow_pq)
+                return _resolve_x5c_signer(x5c, iss, trust_anchors=x5c_trust_anchors, now=now,
+                                           allow_pq=allow_pq)
             except X5cError as exc:
                 raise KeyResolutionFailed(
                     f"x5c key resolution failed for issuer {safe_repr(iss)}: {exc}") from exc
-    return await _resolve_jose_key_async(resolver, iss, kid, jwt_vc_issuer_fetch)
+    return await _resolve_jose_key_async(resolver, iss, kid, jwt_vc_issuer_fetch), None
 
 
 async def _resolve_jose_key_async(

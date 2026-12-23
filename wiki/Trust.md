@@ -35,6 +35,27 @@ certificate stays accepted until it expires or its anchor is removed. A deployme
 needs revocation has to check the certificates' CRL or OCSP status itself and refuse the
 credential, or remove the affected anchor.
 
+### Which certificate it was: `issuer_certificate_pem`
+
+`result.issuer` is the `iss` of the token, not the subject of the certificate that
+draft-ietf-oauth-sd-jwt-vc-28 §2.5 takes as the issuer. When the key came from an `x5c` chain,
+`result.issuer_certificate_pem` holds the leaf of that chain, after it validated to one of
+your anchors and was bound to `iss`. Use it to read the organisation the certificate names or
+to check its revocation status, instead of the token's header, where nothing is validated:
+
+<!-- docs: no-run -->
+```python
+from cryptography import x509
+
+leaf = x509.load_pem_x509_certificate(result.issuer_certificate_pem.encode())
+print(leaf.subject.rfc4514_string())
+```
+
+It is `None` when the key came from anywhere else: a DID, the metadata of an https issuer, a
+Data Integrity proof, or a token whose `x5c` was not used because you passed no anchors.
+openvc does not compare the subject with anything in the credential. In an OpenID4VP answer
+the field is on each result in `presentation.credentials`.
+
 ## EU Trusted Lists (eIDAS / EUDI)
 
 `openvc.trustlist` turns the European Commission's **List of Trusted Lists**

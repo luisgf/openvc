@@ -342,6 +342,21 @@ def resolve_x5c_key(
 
     Raises :class:`X5cError` on a malformed chain, a path-validation failure, a refused
     leaf, an unbound issuer, or a non-P-256 (and, with *allow_pq*, non-ML-DSA) leaf key."""
+    return _resolve_x5c_signer(
+        x5c, iss, trust_anchors=trust_anchors, now=now, allow_pq=allow_pq)[0]
+
+
+def _resolve_x5c_signer(
+    x5c: Sequence[str],
+    iss: str,
+    *,
+    trust_anchors: Sequence[Any],
+    now: datetime | None = None,
+    allow_pq: bool = False,
+) -> tuple[dict[str, Any], str]:
+    """The checks of :func:`resolve_x5c_key`: its JWK, and the leaf that passed them in PEM,
+    for ``VerificationResult.issuer_certificate_pem``."""
+    from cryptography.hazmat.primitives.serialization import Encoding
     _require_flag(allow_pq)
     chain = load_x5c_chain(x5c)
     # the leaf key type is checked against the flag before any chain crypto
@@ -350,7 +365,7 @@ def resolve_x5c_key(
                         allow_pq=allow_pq)
     _require_signer_leaf(chain[0], mdoc=False)
     _check_issuer_binding(chain[0], iss)
-    return jwk
+    return jwk, chain[0].public_bytes(Encoding.PEM).decode("ascii")
 
 
 def load_der_chain(x5chain: Sequence[Any]) -> list:

@@ -34,7 +34,8 @@ from openvc.verify import VerificationPolicy, VerificationResult
 # that is the point: the field list is frozen API toward 1.0.
 CONTRACT = {
     VerificationResult: ["format", "credential", "issuer", "subject", "claims",
-                         "key_bound", "status", "schema", "raw", "expired"],
+                         "key_bound", "status", "schema", "raw", "expired",
+                         "issuer_certificate_pem"],
     VerificationPolicy: ["leeway_s", "expected_types", "expected_vct", "audience",
                          "nonce", "require_key_binding", "proof_purpose",
                          "require_status", "require_schema", "now",

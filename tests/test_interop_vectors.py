@@ -240,6 +240,18 @@ def test_eudi_dev_encrypted_response_verifies():
     assert (p.raw.claims["given_name"], p.raw.claims["family_name"]) == ("Jean", "Dupont")
 
 
+def test_eudi_dev_capture_reports_the_certificate_of_its_issuer():
+    """The result names the certificate, on a real one: the leaf in the captured header."""
+    import ssl
+
+    (p,) = _verify_capture().for_query("pid")
+    (credential,) = p.credentials
+    segment = (CAPTURE / "presentation.txt").read_text().split(".")[0]
+    header = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+    assert ssl.PEM_cert_to_DER_cert(credential.issuer_certificate_pem) == base64.b64decode(
+        header["x5c"][0])
+
+
 def test_eudi_dev_capture_an_hour_later_is_stale():
     """The author's stale-clock control, kept as asked: the same presentation an hour
     after the capture. polaris-oid4vp refuses it; openvc accepted it until #186 (v1.28.0)."""
