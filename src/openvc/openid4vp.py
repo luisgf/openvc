@@ -263,14 +263,17 @@ def verify_vp_token(
       in the list. CIR (EU) 2025/1569 pins remote presentation to OpenID4VP + the DC API.
 
     *resolver* resolves issuer/holder keys (a :class:`~openvc.did.base.DidResolverRegistry`);
-    *now* pins the evaluation instant for the validity window, and for the SD-JWT VC
-    Key Binding JWT's freshness window: its ``iat`` must be no older than
-    *kb_max_age_s* (default 300 s) plus *leeway_s*, and not in the future (RFC 9901
-    §7.3 step 5.5). It applies to SD-JWT VCs nested in ``jwt_vc_json`` / ``ldp_vc``
-    presentations too. To verify an archived response, pin *now* to the receipt time
-    your system recorded — never to a value read from the response itself. A naive
-    *now* is UTC. *leeway_s* is the clock-skew tolerance every lane adds to its temporal
-    checks: a whole number of seconds from 0 to one day (86 400); anything else is an
+    *now* pins the evaluation instant for the validity window (a ``jwt_vc_json``
+    VP-JWT's own ``exp``/``nbf``/``iat`` included), and for the SD-JWT VC Key Binding
+    JWT's freshness window: its ``iat`` must be no older than *kb_max_age_s* (default
+    300 s) plus *leeway_s*, and not in the future (RFC 9901 §7.3 step 5.5). It applies
+    to SD-JWT VCs nested in ``jwt_vc_json`` / ``ldp_vc`` presentations too. An
+    embedded JOSE credential's own dates are still judged at the current time
+    (:class:`~openvc.verify.VerificationPolicy`). To verify an archived response, pin
+    *now* to the receipt time your system recorded — never to a value read from the
+    response itself. A naive *now* is UTC. *leeway_s* is the clock-skew tolerance every
+    lane adds to its temporal checks: a whole number of seconds from 0 to one day
+    (86 400); anything else is an
     :class:`OpenID4VPError`, raised before the response is read.
 
     An ``mso_mdoc`` Presentation (ISO 18013-5, **experimental**) is verified over the
@@ -1054,7 +1057,7 @@ def _verify_jwt_vp(
     # The suite also binds any nested SD-JWT's KB-JWT to this same aud + nonce.
     verified = VpJwtProofSuite(leeway_s=leeway_s, allow_pq=allow_pq).verify(
         presentation, audience=client_id, nonce=nonce, resolver=resolver,
-        require_holder_binding=require_holder_binding, policy=policy,
+        require_holder_binding=require_holder_binding, policy=policy, now=now,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
         x5c_trust_anchors=x5c_trust_anchors,
         resolve_status_list=resolve_status_list,
