@@ -4,6 +4,19 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **A `did:webvh` log with an entry dated in the future is now refused**
+  ([#400](https://github.com/luisgf/openvc/issues/400)). On v1.39.0 only the order of the
+  `versionTime` values was checked, so a log dated 2999 resolved; did:webvh v1.0 says such an
+  entry MUST fail resolution. Now every entry may be at most 60 s (the library's default
+  leeway) ahead of the resolver's clock, otherwise a `DidWebvhError` naming the entry and the
+  time (`KeyResolutionFailed` / `KeyResolutionError` through the pipeline). Past times and
+  times within the tolerance resolve as before. `proof.created` is still not read. Found by
+  the internal security review of 2026-11-07 (`test_did_webvh_future_version_time.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added

@@ -27,6 +27,9 @@ For each log entry (one JSON object per line) this checks, fail-closed:
   the *active* ``updateKeys``; the same JCS hashData + Ed25519 verify the DI suites use.
 * **key pre-rotation** — once ``nextKeyHashes`` is set, the next entry's ``updateKeys``
   must hash into it, so a compromised current key cannot rotate to an attacker key.
+* **versionTime** — no entry may be earlier than the one before it, or more than
+  ``DEFAULT_LEEWAY_S`` (60 s) in the future of the resolver's clock (v1.0, Read; #400).
+  The proof's ``created`` is not read.
 * **state** — the state of the last entry *is* the DID document (v1.0, "The DID Log File"),
   so its ``id`` must be the requested DID and a ``didDocument`` member in it is refused, not
   unwrapped: the ``id`` that was checked is the ``id`` of the document that is returned.
@@ -47,7 +50,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from .. import _json
@@ -55,7 +58,7 @@ from ..multibase import (
     MultibaseError, b58btc_decode, b58btc_encode, decode_multibase, read_varint,
 )
 from ..proof._jcs import JcsError, canonicalize
-from ..proof._verify_common import safe_repr
+from ..proof._verify_common import DEFAULT_LEEWAY_S, safe_repr
 from .base import DidDocument, DidResolutionError, parse_did_document
 from .did_web import _did_web_url  # reuse the did:web host/path mapping (SSRF-neutral, pure)
 
@@ -327,6 +330,7 @@ class _WebvhReplay:
         # the URL mapping, so a direct caller of the replay gets the same contract.
         scid_from_did = _scid_of(did)
         entries = self._parse_lines(log)
+        now = datetime.now(timezone.utc)        # one reading: every entry is held to it
 
         prev_version_id: str | None = None
         prev_time: datetime | None = None
@@ -404,10 +408,15 @@ class _WebvhReplay:
                 raise DidWebvhError(
                     f"entry {number}: entryHash mismatch — the log entry has been tampered with")
 
-            # -- versionTime (monotonic non-decreasing) -------------------- #
+            # -- versionTime (monotonic, not in the future) ---------------- #
             vtime = _version_time(entry)
             if prev_time is not None and vtime < prev_time:
                 raise DidWebvhError(f"entry {number}: versionTime goes backwards")
+            # A difference, never `now + tolerance`: nothing to overflow at year 9999 (#400).
+            if vtime - now > timedelta(seconds=DEFAULT_LEEWAY_S):
+                raise DidWebvhError(
+                    f"entry {number}: versionTime {safe_repr(entry['versionTime'])} is more "
+                    f"than {DEFAULT_LEEWAY_S} s in the future")
 
             # -- proof ----------------------------------------------------- #
             _verify_entry_proof(entry, authorized)
