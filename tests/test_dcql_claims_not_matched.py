@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -86,11 +87,12 @@ def _ldp_vp() -> dict:
         proof_purpose="authentication", challenge=NONCE, domain=CLIENT_ID)
 
 
-# format -> (the presentation, where its credential keeps the claims)
-LANES: dict[str, tuple[Any, list[str]]] = {
-    "dc+sd-jwt": (_sd_jwt(), []),
-    "jwt_vc_json": (_vp_jwt(), ["credentialSubject"]),
-    "ldp_vc": (_ldp_vp(), ["credentialSubject"]),
+# format -> (how to build the presentation, where its credential keeps the claims). Built when a
+# test uses it: a KB-JWT is good for 300 s, less than a slow run of the suite.
+LANES: dict[str, tuple[Callable[[], Any], list[str]]] = {
+    "dc+sd-jwt": (_sd_jwt, []),
+    "jwt_vc_json": (_vp_jwt, ["credentialSubject"]),
+    "ldp_vc": (_ldp_vp, ["credentialSubject"]),
 }
 
 
@@ -121,8 +123,8 @@ def _unmet(root: list[str]) -> dict[str, dict]:
 @pytest.mark.parametrize("case", sorted(_unmet([])))
 @pytest.mark.parametrize("fmt", sorted(LANES))
 def test_a_presentation_that_does_not_meet_the_query_verifies(fmt, case):
-    presentation, root = LANES[fmt]
-    answer = _verify(fmt, presentation, _unmet(root)[case])
+    build, root = LANES[fmt]
+    answer = _verify(fmt, build(), _unmet(root)[case])
     # ... and the caller finds what it says where the docs send them
     claims = answer.credentials[0].credential
     for key in root:
@@ -140,7 +142,7 @@ def test_a_requested_claim_the_wallet_withholds_verifies():
 @pytest.mark.parametrize("member", ["claims", "claim_sets", "trusted_authorities"])
 @pytest.mark.parametrize("fmt", sorted(LANES))
 def test_the_members_are_not_checked_for_shape(fmt, member, junk):
-    assert _verify(fmt, LANES[fmt][0], {member: junk}).query_id == "q"
+    assert _verify(fmt, LANES[fmt][0](), {member: junk}).query_id == "q"
 
 
 # --------------------------------------------------------------------------- #
