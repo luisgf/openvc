@@ -242,6 +242,7 @@ def verify_vp_token(
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
+    require_x5c: bool = False,
 ) -> VpTokenVerification:
     """Verify an OpenID4VP 1.0 ``vp_token`` against the query and request binding.
 
@@ -291,6 +292,13 @@ def verify_vp_token(
     leaf, and the ``mso_mdoc`` ``IssuerAuth`` / ``DeviceAuth``. A *resolver* or status
     resolver you pass keeps its own ``allow_pq``: construct it with ``allow_pq=True`` too
     when it must decode an ML-DSA key or verify an ML-DSA status list.
+
+    *require_x5c* (default ``False``; exactly ``True`` or ``False``) is
+    ``VerificationPolicy.require_x5c`` for every credential of the response: the key of its
+    issuer comes from an ``x5c`` chain that validates to *x5c_trust_anchors*, or the
+    response is refused (``KeyResolutionFailed``). It needs at least one of those anchors
+    (else :class:`OpenID4VPError`, up front). The holder's signature does not come under it, nor
+    does an ``mso_mdoc``, whose issuer always chains to *trust_anchors*.
 
     Returns a :class:`VpTokenVerification`. Raises :class:`VpTokenMalformed` on a
     shape violation, :class:`UnsupportedPresentationFormat` for an ``ldp_vc`` presentation
@@ -444,6 +452,7 @@ def verify_vp_token(
     leeway_seconds(leeway_s, error=OpenID4VPError)
     non_negative_seconds(kb_max_age_s, name="kb_max_age_s", error=OpenID4VPError)
     _check_allow_pq(allow_pq)
+    _check_require_x5c(require_x5c, x5c_trust_anchors)
     if not nonce:
         raise ClaimsInvalid("verify_vp_token requires a non-empty nonce")
     accepted_auds = _dc_api_accepted_auds(client_id, expected_origins)
@@ -473,7 +482,7 @@ def verify_vp_token(
                     resolve_status_list=resolve_status_list,
                     resolve_status_list_token=resolve_status_list_token,
                     require_status=require_status, kb_max_age_s=kb_max_age_s,
-                    allow_pq=allow_pq))
+                    allow_pq=allow_pq, require_x5c=require_x5c))
     except RecursionError as exc:       # backstop: a value nested past the stack
         raise VpTokenMalformed("vp_token is nested too deeply to verify") from exc
     return VpTokenVerification(presentations=tuple(verified))
@@ -501,6 +510,7 @@ def verify_encrypted_vp_response(
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
+    require_x5c: bool = False,
 ) -> VpTokenVerification:
     """Decrypt a HAIP ``direct_post.jwt`` response (a JWE) and verify its ``vp_token``.
 
@@ -520,6 +530,7 @@ def verify_encrypted_vp_response(
 
     leeway_seconds(leeway_s, error=OpenID4VPError)     # before the decryption, not after it
     _check_allow_pq(allow_pq)
+    _check_require_x5c(require_x5c, x5c_trust_anchors)
     plaintext = decrypt_compact(response, key=key)
     try:
         payload = _json.loads(plaintext)
@@ -538,7 +549,7 @@ def verify_encrypted_vp_response(
         x5c_trust_anchors=x5c_trust_anchors,
         resolve_status_list=resolve_status_list,
         resolve_status_list_token=resolve_status_list_token,
-        require_status=require_status, allow_pq=allow_pq)
+        require_status=require_status, allow_pq=allow_pq, require_x5c=require_x5c)
 
 
 def _check_allow_pq(allow_pq: Any) -> None:
@@ -546,6 +557,17 @@ def _check_allow_pq(allow_pq: Any) -> None:
     ``"false"`` from a configuration cannot switch the EXPERIMENTAL opt-in on."""
     if type(allow_pq) is not bool:
         raise OpenID4VPError(f"allow_pq must be True or False, got {type(allow_pq).__name__}")
+
+
+def _check_require_x5c(require_x5c: Any, x5c_trust_anchors: Any) -> None:
+    """*require_x5c* is exactly ``True`` or ``False``, as *allow_pq* is, and with nothing to
+    validate a chain to it could only refuse. The *trust_anchors* of an mdoc are not it."""
+    if type(require_x5c) is not bool:
+        raise OpenID4VPError(
+            f"require_x5c must be True or False, got {type(require_x5c).__name__}")
+    if require_x5c and not x5c_trust_anchors:
+        raise OpenID4VPError(
+            "require_x5c needs x5c_trust_anchors: pass at least one trusted root certificate")
 
 
 def _parse_vp_token(vp_token: Mapping[str, Any] | str) -> Mapping[str, Any]:
@@ -767,6 +789,7 @@ def _verify_one(
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
+    require_x5c: bool = False,
 ) -> VerifiedPresentation:
     fmt = query["format"]
     # mso_mdoc binds the holder through DeviceAuth over a SessionTranscript, not a
@@ -816,7 +839,8 @@ def _verify_one(
             x5c_trust_anchors=x5c_trust_anchors,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
-            require_status=require_status, kb_max_age_s=kb_max_age_s, allow_pq=allow_pq)
+            require_status=require_status, kb_max_age_s=kb_max_age_s, allow_pq=allow_pq,
+            require_x5c=require_x5c)
     # The audience is the client_id (redirect flow) or the DC-API calling origin.
     aud = _effective_audience(fmt, presentation, client_id, accepted_auds)
     if fmt == FORMAT_SD_JWT_VC:
@@ -829,7 +853,7 @@ def _verify_one(
             x5c_trust_anchors=x5c_trust_anchors,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
-            require_status=require_status, allow_pq=allow_pq)
+            require_status=require_status, allow_pq=allow_pq, require_x5c=require_x5c)
     if fmt == FORMAT_JWT_VC:
         return _verify_jwt_vp(
             query_id, presentation, require_binding=require_binding,
@@ -841,7 +865,7 @@ def _verify_one(
             x5c_trust_anchors=x5c_trust_anchors,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
-            require_status=require_status, allow_pq=allow_pq)
+            require_status=require_status, allow_pq=allow_pq, require_x5c=require_x5c)
     if fmt == FORMAT_LDP_VC:
         return _verify_ldp_vp(
             query_id, presentation, require_binding=require_binding,
@@ -853,7 +877,7 @@ def _verify_one(
             x5c_trust_anchors=x5c_trust_anchors,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
-            require_status=require_status, allow_pq=allow_pq)
+            require_status=require_status, allow_pq=allow_pq, require_x5c=require_x5c)
     raise UnsupportedPresentationFormat(
         f"Credential Query {query_id!r} has unknown format {fmt!r}")
 
@@ -959,6 +983,7 @@ def _verify_sd_jwt_vc(
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
+    require_x5c: bool = False,
 ) -> VerifiedPresentation:
     from .verify import (
         FORMAT_SD_JWT_VC as _PIPELINE_SD_JWT,
@@ -980,7 +1005,7 @@ def _verify_sd_jwt_vc(
     policy = VerificationPolicy(
         audience=client_id, nonce=nonce, require_key_binding=require_binding,
         require_status=require_status, now=now, leeway_s=leeway_s,
-        kb_max_age_s=kb_max_age_s, allow_pq=allow_pq)
+        kb_max_age_s=kb_max_age_s, allow_pq=allow_pq, require_x5c=require_x5c)
     result = verify_credential(
         presentation, policy=policy, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
@@ -1035,6 +1060,7 @@ def _verify_jwt_vp(
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
+    require_x5c: bool = False,
     type_values: list[list[str]] | None = None,
     extra_contexts: Mapping[str, dict] | None = None,
 ) -> VerifiedPresentation:
@@ -1048,7 +1074,7 @@ def _verify_jwt_vp(
     # need a KB-JWT at all when the query requires holder binding.
     policy = VerificationPolicy(require_status=require_status, now=now, leeway_s=leeway_s,
                                 kb_max_age_s=kb_max_age_s, require_key_binding=require_binding,
-                                allow_pq=allow_pq)
+                                allow_pq=allow_pq, require_x5c=require_x5c)
     # resolver mode authenticates the holder from `iss`, so require_holder_binding binds
     # subject==holder without needing expected_holder (VP-JWT enforces that invariant).
     # The suite also binds any nested SD-JWT's KB-JWT to this same aud + nonce.
@@ -1086,6 +1112,7 @@ def _verify_ldp_vp(
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
+    require_x5c: bool = False,
     type_values: list[list[str]] | None = None,
 ) -> VerifiedPresentation:
     from .verify import VerificationPolicy, verify_credential
@@ -1150,7 +1177,7 @@ def _verify_ldp_vp(
     # need a KB-JWT at all when the query requires holder binding.
     policy = VerificationPolicy(require_status=require_status, now=now, leeway_s=leeway_s,
                                 kb_max_age_s=kb_max_age_s, require_key_binding=require_binding,
-                                allow_pq=allow_pq)
+                                allow_pq=allow_pq, require_x5c=require_x5c)
     credentials = tuple(
         verify_credential(
             vc, policy=policy, resolver=resolver, extra_contexts=extra_contexts,
@@ -1304,6 +1331,7 @@ def _verify_bare_w3c_vc(
     require_status: bool = False,
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
+    require_x5c: bool = False,
 ) -> VerifiedPresentation:
     from .verify import VerificationPolicy, verify_credential
 
@@ -1319,7 +1347,7 @@ def _verify_bare_w3c_vc(
     # (carries `aud`) is rejected, since no audience can name this verifier.
     policy = VerificationPolicy(
         require_status=require_status, now=now, leeway_s=leeway_s, kb_max_age_s=kb_max_age_s,
-        allow_pq=allow_pq)
+        allow_pq=allow_pq, require_x5c=require_x5c)
     result = verify_credential(
         presentation if fmt == FORMAT_JWT_VC else dict(presentation),
         policy=policy, resolver=resolver, extra_contexts=extra_contexts,

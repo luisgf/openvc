@@ -15,6 +15,32 @@ valid-but-unrelated certificate cannot vouch for an arbitrary issuer:
 result = verify_credential(token, x5c_trust_anchors=my_trusted_roots)
 ```
 
+### Accept nothing but a certificate: `require_x5c`
+
+With anchors alone, the token still chooses how its key is found. One that carries no `x5c`
+is resolved from its `iss`, so a DID that anybody can create needs no certificate, and
+neither does an https issuer when you pass `jwt_vc_issuer_fetch`.
+draft-ietf-oauth-sd-jwt-vc-28 §2.5 leaves that choice to your policy. If you trust
+certificates only, say so:
+
+<!-- docs: no-run -->
+```python
+result = verify_credential(
+    token, policy=VerificationPolicy(require_x5c=True), x5c_trust_anchors=my_trusted_roots)
+```
+
+- **What it refuses.** A VC-JWT or an SD-JWT VC with no `x5c` (an empty array counts as none)
+  raises `KeyResolutionFailed` before a DID is resolved or issuer metadata is fetched. So
+  does every Data Integrity credential, which has no place for one.
+- **Where it holds.** Also for a credential in an envelope or in a presentation, and for the
+  `JsonSchemaCredential` that wraps a schema. `verify_vp_token` and
+  `verify_encrypted_vp_response` take it as `require_x5c=True`.
+- **It needs an anchor.** Without at least one, the call raises `InvalidPolicy`
+  (`OpenID4VPError` from the two OpenID4VP functions) before it reads any credential.
+  `verify_many` raises it once, not per item.
+- **What it leaves alone.** The holder's own signature, and the key of a status list, which
+  the status resolver you pass finds by itself. An mdoc always chains to `trust_anchors`.
+
 ## EU Trusted Lists (eIDAS / EUDI)
 
 `openvc.trustlist` turns the European Commission's **List of Trusted Lists**

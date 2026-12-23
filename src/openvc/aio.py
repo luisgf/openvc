@@ -81,9 +81,12 @@ from .verify import (
     _check_di_types,
     _check_sd_jwt_types,
     _check_types,
+    _check_x5c_anchors,
     _di_suite,
     _enforce_status_issuer,
     _fail_closed,
+    _missing_x5c,
+    _refuse_format_without_x5c,
     _reject_deep_credential,
     _schema_inner_policy,
     _unwrap_enveloped,
@@ -134,6 +137,7 @@ async def verify_credential_async(
     and the status/schema/issuer fetches return awaitables. Same formats, same policy,
     same fail-closed behaviour and same :class:`VerificationResult`."""
     policy = policy or VerificationPolicy()
+    _check_x5c_anchors(policy, x5c_trust_anchors)
     resolver = (resolver if resolver is not None
                 else default_async_resolver(allow_pq=policy.allow_pq))
 
@@ -189,6 +193,7 @@ async def _verify_by_format_async(
             credential, policy, resolver, resolve_status_list,
             resolve_status_list_token, resolve_credential_schema,
             jwt_vc_issuer_fetch, x5c_trust_anchors, verify_inner)
+    _refuse_format_without_x5c(fmt, policy)
     return await _verify_data_integrity_async(
         credential, fmt, policy, resolver, resolve_status_list,
         resolve_status_list_token, resolve_credential_schema, extra_contexts,
@@ -213,8 +218,10 @@ async def verify_many_async(
     :func:`openvc.verify.verify_many`, this does not de-duplicate shared resolutions
     across credentials (that cache is not concurrency-safe — ADR-0002 D4); overlapping
     the I/O is the win here."""
+    policy = policy or VerificationPolicy()
+    _check_x5c_anchors(policy, x5c_trust_anchors)      # once, not as the error of each item
     if resolver is None:
-        resolver = default_async_resolver(allow_pq=(policy or VerificationPolicy()).allow_pq)
+        resolver = default_async_resolver(allow_pq=policy.allow_pq)
 
     async def _one(index: int, credential: Any) -> BatchResult:
         try:
@@ -251,7 +258,8 @@ async def _verify_vc_jwt_async(
     jwk = await _resolve_jose_key_with_x5c_async(
         token, iss, kid, sd_jwt=False, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
-        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
+        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq,
+        require_x5c=policy.require_x5c)
     verified = suite.verify(
         token, public_key_jwk=jwk, audience=policy.audience,
         check_temporal=policy.require_not_expired)
@@ -280,7 +288,8 @@ async def _verify_sd_jwt_async(
     jwk = await _resolve_jose_key_with_x5c_async(
         sd_jwt, iss, kid, sd_jwt=True, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
-        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
+        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq,
+        require_x5c=policy.require_x5c)
     verified = suite.verify(
         sd_jwt, public_key_jwk=jwk, audience=policy.audience, nonce=policy.nonce,
         require_key_binding=policy.require_key_binding, expected_vct=policy.expected_vct,
@@ -337,6 +346,7 @@ async def _verify_data_integrity_async(
 async def _resolve_jose_key_with_x5c_async(
     token: str, iss: str, kid: str | None, *, sd_jwt: bool, resolver: Any,
     jwt_vc_issuer_fetch: Any, x5c_trust_anchors: Any, now: Any, allow_pq: bool = False,
+    require_x5c: bool = False,
 ) -> dict[str, Any]:
     """Async counterpart of ``_resolve_jose_key_with_x5c``. The x5c branch is pure
     CPU (chain validation, no I/O) and runs inline; the issuer/DID branch awaits."""
@@ -353,6 +363,8 @@ async def _resolve_jose_key_with_x5c_async(
             except X5cError as exc:
                 raise KeyResolutionFailed(
                     f"x5c key resolution failed for issuer {safe_repr(iss)}: {exc}") from exc
+    if require_x5c:
+        raise _missing_x5c(iss)
     return await _resolve_jose_key_async(resolver, iss, kid, jwt_vc_issuer_fetch)
 
 

@@ -164,7 +164,9 @@ class InvalidPolicy(ProofError):
     """A :class:`VerificationPolicy` knob is out of range: ``leeway_s`` is not a whole
     number of seconds from 0 to ``MAX_LEEWAY_S`` (one day), or ``kb_max_age_s`` is not a
     non-negative ``int``. Raised where the policy is built, so a misconfiguration fails
-    once, before any credential is read, instead of once per credential. It is a
+    once, before any credential is read, instead of once per credential. The one knob that
+    needs an argument of the call, ``require_x5c`` with no ``x5c_trust_anchors``, is
+    reported by the call, also before any credential is read. It is a
     :class:`~openvc.proof.errors.ProofError`, the family the per-suite check raises."""
 
 
@@ -214,7 +216,19 @@ class VerificationPolicy:
     (``DidKeyResolver`` / ``DidWebResolver`` / ``DidWebvhResolver``, or the status-list
     resolvers of :mod:`openvc.resolvers`) keeps its own ``allow_pq``, which you set.
     With it off an ML-DSA credential fails exactly as before: an ``mldsa*`` cryptosuite is
-    :class:`UnknownCredentialFormat`, an ML-DSA JOSE ``alg`` is ``UnsupportedAlgorithm``."""
+    :class:`UnknownCredentialFormat`, an ML-DSA JOSE ``alg`` is ``UnsupportedAlgorithm``.
+
+    ``require_x5c`` (default ``False``) lets the policy, and not the credential, decide how
+    the issuer's key is found (SD-JWT VC draft-28 §2.5): from an ``x5c`` chain that validates
+    to the ``x5c_trust_anchors`` of the call, or not at all. Without it a token that carries
+    no ``x5c`` is resolved from its ``iss`` even when anchors are configured, so a
+    self-issued DID needs no certificate. With it, a VC-JWT or SD-JWT VC with no ``x5c`` (an
+    empty one counts as none) and every Data Integrity credential, which has no place for
+    one, raise :class:`KeyResolutionFailed` before a DID is resolved or issuer metadata
+    fetched. It holds for a credential in an envelope or a presentation and for the
+    credential that wraps a JSON Schema, not for a holder's own signature or for a status
+    list, whose resolver you build. It must be exactly ``True`` or ``False``, and needs at
+    least one trust anchor in the call (else :class:`InvalidPolicy`)."""
     leeway_s: int = DEFAULT_LEEWAY_S
     expected_types: Sequence[str] | None = None
     expected_vct: str | None = None
@@ -240,16 +254,19 @@ class VerificationPolicy:
     # 5.5). Any KB-JWT present is held to it. To re-verify an archived one, pin `now`
     # to the receipt time your system recorded — never a value read from the token.
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S
-    # EXPERIMENTAL post-quantum opt-in (ADR-0010); see the class docstring. Add-only, last.
+    # EXPERIMENTAL post-quantum opt-in (ADR-0010); see the class docstring. Add-only.
     allow_pq: bool = False
+    # The issuer's key comes from a validated `x5c` chain or not at all. Add-only, last.
+    require_x5c: bool = False
 
     def __post_init__(self) -> None:
         leeway_seconds(self.leeway_s, error=InvalidPolicy)
         non_negative_seconds(self.kb_max_age_s, name="kb_max_age_s", error=InvalidPolicy)
         # type(), never truthiness: the string "false" from a config must not opt in
-        if type(self.allow_pq) is not bool:
-            raise InvalidPolicy(
-                f"allow_pq must be True or False, got {type(self.allow_pq).__name__}")
+        for name in ("allow_pq", "require_x5c"):
+            value = getattr(self, name)
+            if type(value) is not bool:
+                raise InvalidPolicy(f"{name} must be True or False, got {type(value).__name__}")
 
 
 @dataclass(frozen=True)
@@ -283,7 +300,8 @@ def _schema_inner_policy(policy: VerificationPolicy) -> VerificationPolicy:
     (verified by the blessed resolvers under the default policy) or an ``x5c`` chain.
     An expired or revoked schema VC fails under every policy; nothing on the result
     could otherwise tell the caller the schema came from a lapsed authority. ``allow_pq``
-    is kept: it widens the algorithm allow-list, it waives no check."""
+    is kept: it widens the algorithm allow-list, it waives no check. So is ``require_x5c``:
+    dropping it would let the schema's issuer pick how its key is found."""
     return VerificationPolicy(
         leeway_s=policy.leeway_s,
         require_status=policy.require_status,
@@ -292,7 +310,17 @@ def _schema_inner_policy(policy: VerificationPolicy) -> VerificationPolicy:
         status_issuer_allowlist=policy.status_issuer_allowlist,
         kb_max_age_s=policy.kb_max_age_s,
         allow_pq=policy.allow_pq,
+        require_x5c=policy.require_x5c,
     )
+
+
+def _check_x5c_anchors(policy: VerificationPolicy, x5c_trust_anchors: Any) -> None:
+    """``require_x5c`` with nothing to validate a chain to could only refuse, so it is a
+    configuration error. Every entry point calls this first (sync and async): it is raised
+    once and before any credential is read."""
+    if policy.require_x5c and not x5c_trust_anchors:
+        raise InvalidPolicy(
+            "require_x5c needs x5c_trust_anchors: pass at least one trusted root certificate")
 
 
 @dataclass(frozen=True)
@@ -435,7 +463,8 @@ def verify_credential(
     https issuer raises. *x5c_trust_anchors* (a sequence of trusted root
     ``x509.Certificate`` objects) opts into **X.509 issuer trust**: when a JOSE
     header carries an ``x5c`` chain, it is validated to those anchors and bound to
-    ``iss`` before its leaf key is used (see :mod:`openvc.x5c`). *resolve_status_list*
+    ``iss`` before its leaf key is used (see :mod:`openvc.x5c`). A token with no ``x5c``
+    still resolves from its ``iss``, unless ``policy.require_x5c`` is set. *resolve_status_list*
     fetches and **verifies** a W3C status-list credential (VC-JWT / Data Integrity);
     *resolve_status_list_token* the same for an IETF status-list token (SD-JWT).
     *resolve_credential_schema* opts into **JSON Schema validation**: when the
@@ -453,6 +482,7 @@ def verify_credential(
     resolver opts out of the guard.
     """
     policy = policy or VerificationPolicy()
+    _check_x5c_anchors(policy, x5c_trust_anchors)
     resolver = (resolver if resolver is not None
                 else default_resolver(allow_pq=policy.allow_pq))
 
@@ -525,10 +555,20 @@ def _verify_by_format(
             credential, policy, resolver, resolve_status_list,
             resolve_status_list_token, resolve_credential_schema,
             jwt_vc_issuer_fetch, x5c_trust_anchors, verify_inner, kb_binding)
+    _refuse_format_without_x5c(fmt, policy)
     return _verify_data_integrity(
         credential, fmt, policy, resolver, resolve_status_list,
         resolve_status_list_token, resolve_credential_schema, extra_contexts,
         verify_inner)
+
+
+def _refuse_format_without_x5c(fmt: str, policy: VerificationPolicy) -> None:
+    """A Data Integrity credential has no JOSE header to carry an ``x5c``, so under
+    ``require_x5c`` it is refused here, before its ``verificationMethod`` is resolved
+    (shared by the sync and async pipelines)."""
+    if policy.require_x5c:
+        raise KeyResolutionFailed(
+            f"a {fmt} credential cannot carry the x5c that the policy requires (require_x5c)")
 
 
 def _make_schema_verifier(
@@ -604,8 +644,10 @@ def verify_many(
     issuer / status list resolved once), not parallelism; distinct issuers are still
     resolved one at a time.
     """
+    policy = policy or VerificationPolicy()
+    _check_x5c_anchors(policy, x5c_trust_anchors)      # once, not as the error of each item
     if resolver is None:
-        resolver = default_resolver(allow_pq=(policy or VerificationPolicy()).allow_pq)
+        resolver = default_resolver(allow_pq=policy.allow_pq)
     shared = batch_resolvers(
         resolver,
         resolve_status_list=resolve_status_list,
@@ -642,7 +684,8 @@ def _verify_vc_jwt(token: str, policy: VerificationPolicy, resolver: Any,
     jwk = _resolve_jose_key_with_x5c(
         token, iss, kid, sd_jwt=False, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
-        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
+        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq,
+        require_x5c=policy.require_x5c)
     verified = suite.verify(
         token, public_key_jwk=jwk, audience=policy.audience,
         check_temporal=policy.require_not_expired)
@@ -672,7 +715,8 @@ def _verify_sd_jwt(sd_jwt: str, policy: VerificationPolicy, resolver: Any,
     jwk = _resolve_jose_key_with_x5c(
         sd_jwt, iss, kid, sd_jwt=True, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
-        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
+        x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq,
+        require_x5c=policy.require_x5c)
     # Nested in a presentation, the KB-JWT is held to that presentation's audience +
     # nonce, overriding the policy's: key_bound=True must never vouch for a holder proof
     # made for another verifier or transaction (RFC 9901 §7.3 step 5.6). It is scoped to
@@ -773,10 +817,12 @@ def _di_suite(fmt: str, policy: VerificationPolicy) -> Any:
 def _resolve_jose_key_with_x5c(
     token: str, iss: str, kid: str | None, *, sd_jwt: bool, resolver: Any,
     jwt_vc_issuer_fetch: Any, x5c_trust_anchors: Any, now: Any, allow_pq: bool = False,
+    require_x5c: bool = False,
 ) -> dict[str, Any]:
     """Prefer an X.509 ``x5c`` header (validated to *x5c_trust_anchors* and bound to
     *iss*) when the caller opted into it and the token carries one; otherwise resolve
-    the key from the issuer (DID registry or https well-known). *allow_pq*
+    the key from the issuer (DID registry or https well-known), or refuse the token when
+    *require_x5c* is set. A chain that is there and fails never falls through. *allow_pq*
     (EXPERIMENTAL) accepts an ML-DSA leaf."""
     if x5c_trust_anchors is not None:
         from .proof._jws import parse_compact
@@ -791,7 +837,15 @@ def _resolve_jose_key_with_x5c(
             except X5cError as exc:
                 raise KeyResolutionFailed(
                     f"x5c key resolution failed for issuer {safe_repr(iss)}: {exc}") from exc
+    if require_x5c:
+        raise _missing_x5c(iss)
     return _resolve_jose_key(resolver, iss, kid, jwt_vc_issuer_fetch)
+
+
+def _missing_x5c(iss: str) -> KeyResolutionFailed:
+    return KeyResolutionFailed(
+        f"the token of issuer {safe_repr(iss)} carries no x5c, which the policy requires "
+        "(require_x5c)")
 
 
 def _resolve_jose_key(
