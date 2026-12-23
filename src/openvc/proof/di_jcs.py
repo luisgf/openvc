@@ -72,9 +72,10 @@ def _hash_data(
     reads eddsa-jcs-2022 / ecdsa-jcs-2019.
 
     A document that cannot be JCS-canonicalized — a non-finite number (``json``
-    accepts ``NaN``/``Infinity`` by default), a non-JSON value type, or hostile
-    deep nesting — fails **closed** as :class:`ProofMalformed` rather than leaking a
-    bare ``JcsError`` / ``RecursionError`` past the ``ProofError`` contract.
+    accepts ``NaN``/``Infinity`` by default), an integer whose digits JCS would change,
+    a non-JSON value type, or hostile deep nesting — fails **closed** as
+    :class:`ProofMalformed` rather than leaking a bare ``JcsError`` /
+    ``RecursionError`` past the ``ProofError`` contract.
     """
     digest = getattr(hashlib, hash_name)
     try:
@@ -125,6 +126,10 @@ class _JcsProofSuite:
         Unlike the RDF suite this needs no ``@context`` term resolution, but the
         document must still carry ``@context`` — it is canonicalized (and signed)
         as an ordinary member, so tampering with it breaks the proof.
+
+        JCS signs a number as an IEEE 754 double. An integer past ±2^53 whose digits are
+        not the ones it signs is :class:`ProofMalformed`: carry a longer identifier as a
+        string (RFC 8785 §3.1).
 
         *created* is a ``datetime`` or ``None`` (the current UTC time): a naive value is
         UTC, never the host's local time, an aware one is converted, and the signed

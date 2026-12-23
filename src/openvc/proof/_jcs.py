@@ -8,9 +8,14 @@ canonical UTF-8 bytes; the two edge cases hand-rolled JCS gets wrong are handled
 explicitly: object member ordering is by the keys' **UTF-16 code units** (not code
 points), and numbers use the **ECMAScript** ``Number.prototype.toString`` shortest
 form (RFC 8785 §3.2.2.3 / ECMA-262 §6.1.6.1.20).
+
+That form is the one of an IEEE 754 double, so past ±2^53 it can spell another number
+than the integer it was given. Such an integer is a :class:`JcsError`: the signature
+would not cover its digits (§3.1 sends longer integers to strings).
 """
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 # Recursion bound for _serialize: deep enough for any real credential (which nest a
@@ -65,17 +70,25 @@ def _number(value: Any) -> str:
         raise JcsError("bool is not a JSON number")
     if isinstance(value, int):
         # RFC 8785 §3.2.2.3: JSON numbers are IEEE-754 doubles. Within the safe integer
-        # range str(value) equals what ECMAScript emits, but beyond ±2^53 an integer
-        # cannot be represented exactly — it MUST go through the double formatting, or a
-        # JCS credential with a large integer canonicalizes differently from every other
-        # implementation (a silent interop break the self-consistent round-trip hides).
+        # range str(value) equals what ECMAScript emits. Past ±2^53 an integer MUST go
+        # through the double formatting, or a JCS credential with a large integer
+        # canonicalizes differently from every other implementation (a silent interop break
+        # the self-consistent round-trip hides).
         if -(2**53) < value < 2**53:
             return str(value)
         try:
             as_double = float(value)
         except OverflowError as exc:          # beyond the double range -> not valid I-JSON
             raise JcsError(f"integer {value} exceeds the I-JSON number range") from exc
-        return _ecmascript_double(as_double)
+        text = _ecmascript_double(as_double)
+        # Several integers share one double there, so one text: 1234567890123456789 and
+        # ...790 are both signed as 1234567890123456800. Accept an integer only when it is
+        # the number the text spells, or the caller reads digits nobody signed (#398).
+        if Decimal(text) != value:            # exact: neither side is rounded
+            raise JcsError(
+                f"an integer whose digits are not the ones RFC 8785 signs ({text}); "
+                "carry it as a JSON string")
+        return text
     if isinstance(value, float):
         return _ecmascript_double(value)
     raise JcsError(f"unsupported number type {type(value).__name__}")
