@@ -106,13 +106,14 @@ def test_child_claim_overrides_parent_by_path():
 # --------------------------------------------------------------------------- #
 
 def test_path_engine_selects():
-    assert _select(PAYLOAD, ["name"]) == ["Zaphod Beeblebrox"]
-    assert _select(PAYLOAD, ["address", "street_address"]) == ["42 Galaxy Way"]
-    assert _select(PAYLOAD, ["degrees", None, "field_of_study"]) == [
-        "Intergalactic Politics", "Space Navigation", "Quantum Mechanics"]
-    assert _select(PAYLOAD, ["degrees", 1, "date_awarded"]) == ["2018-06-20"]
-    assert _select(PAYLOAD, ["missing_key"]) == []        # missing key -> dropped
-    assert _select(PAYLOAD, ["degrees", 9]) == []         # out-of-range index -> dropped
+    # (the selection, whether a key or an index was missing on the way)
+    assert _select(PAYLOAD, ["name"]) == (["Zaphod Beeblebrox"], False)
+    assert _select(PAYLOAD, ["address", "street_address"]) == (["42 Galaxy Way"], False)
+    assert _select(PAYLOAD, ["degrees", None, "field_of_study"]) == (
+        ["Intergalactic Politics", "Space Navigation", "Quantum Mechanics"], False)
+    assert _select(PAYLOAD, ["degrees", 1, "date_awarded"]) == (["2018-06-20"], False)
+    assert _select(PAYLOAD, ["missing_key"]) == ([], True)      # missing key -> dropped
+    assert _select(PAYLOAD, ["degrees", 9]) == ([], True)       # out-of-range index -> dropped
 
 
 @pytest.mark.parametrize("path", [

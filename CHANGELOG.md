@@ -4,6 +4,28 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **Type Metadata no longer loses a `mandatory` or `sd` rule that it has to apply**
+  (`openvc.type_metadata`, draft-ietf-oauth-sd-jwt-vc-28 §5.6). `validate_type_metadata`
+  accepted all of these:
+  - **A malformed rule.** A `mandatory` that is not a boolean (`"true"`, `1`, `null`), an `sd`
+    other than `always`, `allowed` or `never`, and `"claims": null` read as "no rule". They
+    raise `TypeMetadataResolutionError`.
+  - **A relaxed rule.** A type could make optional a claim that is mandatory in the type it
+    extends, or change its `sd` of `always` or `never`. §5.6.5.1 forbids both:
+    `TypeMetadataResolutionError`.
+  - **An inherited rule that went missing.** An entry of an extending type replaced the
+    inherited entry for the same path whole, so one with only a `display` dropped a
+    `mandatory: true` and a credential without the claim verified. The two entries are now
+    combined property by property (§5.6.5), `TypeMetadataResult.claims` holds the result, and
+    that credential is `TypeMetadataClaimsInvalid`.
+- **A mandatory claim under an empty array is not missing.** `["degrees", null, "type"]` over
+  `"degrees": []` selects nothing and leaves nothing out (§5.6.1.2), but the credential was
+  rejected.
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
