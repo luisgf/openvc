@@ -4,6 +4,26 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.40.0] — unreleased
+
+### Added
+
+- **`VerificationPolicy.require_x5c`: the issuer's key comes from an `x5c` chain or not at
+  all** (draft-ietf-oauth-sd-jwt-vc-28 §2.5,
+  [#127](https://github.com/luisgf/openvc/issues/127)). `x5c_trust_anchors` alone lets the
+  token choose: one with no `x5c` is resolved from its `iss`, so a self-issued DID needs no
+  certificate. That stays the default.
+  - **With the flag**, a VC-JWT or SD-JWT VC without an `x5c` (an empty one counts as none)
+    and every Data Integrity credential raise `KeyResolutionFailed` before a DID is resolved
+    or issuer metadata is fetched. It holds inside an envelope or a presentation and for a
+    `JsonSchemaCredential`; `verify_vp_token` and `verify_encrypted_vp_response` take it as
+    `require_x5c=True`.
+  - **It needs at least one trust anchor.** Without one the call raises `InvalidPolicy`
+    (`OpenID4VPError` from the OpenID4VP functions) before it reads any credential.
+  - **Not covered:** the holder's signature and the key of a status list
+    ([wiki](https://github.com/luisgf/openvc/wiki/Trust#accept-nothing-but-a-certificate-require_x5c)).
+  - The field is the last one of `VerificationPolicy` and has a default.
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
