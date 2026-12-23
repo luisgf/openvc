@@ -399,7 +399,10 @@ finite input", with no explicit constant.
   mismatched body is malformed input, not an untrusted issuer, so `require_trust=False`
   does not suppress it. Single-level mode verifies no accreditation signature, so this
   field is what says whose record it is; `IssuerRecord.did` is now the DID the registry
-  named. Compromise of the registry itself is still out of scope (§10): it can serve a
+  named. Since #390 that mode does read, from the same unverified tokens, the validity
+  window of the accreditations that cover the credential's types and, given a status
+  resolver, their `credentialStatus`, so the list URLs it asks for are the registry's word
+  too. Compromise of the registry itself is still out of scope (§10): it can serve a
   matching `id` or `did` with its own key. What the checks close is a misrouted or
   steered response (a registry bug, a wrong `base`, a cache keyed on less than the URL, an
   unsigned token's `iss`) being accepted as the requested DID's document or record.
