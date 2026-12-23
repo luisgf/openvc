@@ -4,6 +4,24 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Security
+
+- **A certificate that signs credentials through `x5c` or an mdoc `x5chain` must be allowed
+  to sign, and an `x5c` signer can no longer be a CA certificate**
+  ([#399](https://github.com/luisgf/openvc/issues/399)). On v1.39.0 a leaf whose `keyUsage`
+  asserted only `keyEncipherment`, a `CA:TRUE` leaf, and a trust anchor sent as the whole
+  `x5c` were accepted. A `keyUsage`, when present, must now assert `digitalSignature` or, on
+  the `x5c` lane, `contentCommitment` (an EU seal certificate may carry it alone, ETSI EN
+  319 412-3), and `resolve_x5c_key` also refuses a CA leaf: `X5cError`, which
+  `verify_credential` raises as `KeyResolutionFailed` and the mdoc verifier as
+  `MdocTrustError`. A certificate from `openssl req -x509` is `CA:TRUE` by default, so one
+  pinned as its own anchor is now refused. A leaf without `keyUsage` is still accepted, and
+  `validate_cert_chain`, the trust lists and the registration certificates are unchanged.
+  Certificate revocation (CRL, OCSP) is still not checked, and the documentation now says so.
+  Found by the internal security review of 2026-11-07 (`test_x5c_leaf_policy.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added

@@ -569,6 +569,8 @@ class SdJwtVcProofSuite:
         chains the leaf to those anchors and binds it to ``iss`` (see :mod:`openvc.x5c`).
         The leaf certificate's key MUST be the *signing_key*'s public key, and ``iss``
         must appear in the leaf's Subject Alternative Name, or verification fails closed.
+        It also fails if the leaf's ``keyUsage`` does not allow signing, or if the leaf is a
+        CA certificate.
         """
         if signing_key.alg not in self._algs:
             raise UnsupportedAlgorithm(f"key alg {signing_key.alg!r} not permitted")
