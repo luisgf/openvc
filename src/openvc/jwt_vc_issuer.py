@@ -2,15 +2,15 @@
 openvc.jwt_vc_issuer — SD-JWT VC / OID4VC issuer-key discovery.
 
 When a JOSE credential's ``iss`` is an **https URL** rather than a DID, the issuer
-publishes its signing keys at a well-known endpoint (draft-ietf-oauth-sd-jwt-vc,
+publishes its signing keys at a well-known endpoint (draft-ietf-oauth-sd-jwt-vc-28 §4,
 "JWT VC Issuer Metadata"). For ``iss = https://host/path`` the metadata lives at
 
     https://host/.well-known/jwt-vc-issuer/path
 
-(the well-known segment is inserted between the host and the issuer path). The
-document is JSON with a REQUIRED ``issuer`` — which **must equal** the ``iss``
-(anti-substitution) — and either an inline ``jwks`` JWK Set or a ``jwks_uri`` to
-fetch one. The issuer JWT's ``kid`` header selects the key.
+(the well-known segment is inserted between the host and the issuer path, once any ``/``
+at the end of that path is removed). The document is JSON with a REQUIRED ``issuer`` —
+which **must equal** the ``iss`` (anti-substitution) — and either an inline ``jwks`` JWK
+Set or a ``jwks_uri`` to fetch one. The issuer JWT's ``kid`` header selects the key.
 
 Fetching is delegated to an injected ``fetch`` (pass :func:`openvc.fetch.https_json_fetch`
 so the SSRF guards apply), keeping this module transport-agnostic. This is the
@@ -115,10 +115,12 @@ def _parse_https_issuer(iss: Any) -> ParseResult:
 
 def jwt_vc_issuer_metadata_url(iss: str) -> str:
     """The JWT VC Issuer Metadata URL for an https *iss* — the well-known segment
-    inserted between the host and the issuer's path."""
+    inserted between the host and the issuer's path, without the path's terminating ``/``
+    (draft-ietf-oauth-sd-jwt-vc-28 §4.1). So ``https://host/a`` and ``https://host/a/`` have
+    the same URL, and the ``issuer`` of the document says which of them it is about."""
     parsed = _parse_https_issuer(iss)
-    path = parsed.path if parsed.path and parsed.path != "/" else ""
-    return urlunparse(("https", parsed.netloc, _WELL_KNOWN + path, "", "", ""))
+    return urlunparse(
+        ("https", parsed.netloc, _WELL_KNOWN + parsed.path.rstrip("/"), "", "", ""))
 
 
 def _select_key(keys: list, kid: str | None) -> dict[str, Any]:

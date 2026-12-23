@@ -4,6 +4,18 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **The issuer metadata of an https `iss` that ends in `/` is looked for in the right place**
+  (`openvc.jwt_vc_issuer`, draft-ietf-oauth-sd-jwt-vc-28 §4.1). For
+  `iss: "https://issuer.example/tenant/"` openvc asked for
+  `https://issuer.example/.well-known/jwt-vc-issuer/tenant/`; the draft removes the `/` that
+  ends the path first, so it is now `…/jwt-vc-issuer/tenant`. The `issuer` in that document
+  must still equal `iss` exactly, final `/` included. An issuer that publishes its metadata
+  only at the old URL no longer resolves.
+
 ## [1.39.0] — 2026-12-05
 
 ### Added

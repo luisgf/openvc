@@ -6,9 +6,12 @@ All offline: the https fetch is stubbed, so no network and no real well-known ho
 """
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from openvc import VerificationPolicy, verify_credential
+from openvc.aio import verify_credential_async
 from openvc.jwt_vc_issuer import (
     JwtVcIssuerError,
     jwt_vc_issuer_metadata_url,
@@ -35,6 +38,21 @@ def test_metadata_url():
         jwt_vc_issuer_metadata_url("http://ex.com")             # not https
     with pytest.raises(JwtVcIssuerError):
         jwt_vc_issuer_metadata_url("did:web:ex.com")
+
+
+@pytest.mark.parametrize("iss, url", [
+    ("https://ex.com/tenant/1/", "https://ex.com/.well-known/jwt-vc-issuer/tenant/1"),
+    ("https://ex.com/tenant//", "https://ex.com/.well-known/jwt-vc-issuer/tenant"),
+    ("https://ex.com//", "https://ex.com/.well-known/jwt-vc-issuer"),
+    ("https://ex.com:8443/a/", "https://ex.com:8443/.well-known/jwt-vc-issuer/a"),
+    # only what ends the path: not a slash inside it, nor an encoded one
+    ("https://ex.com//a//b", "https://ex.com/.well-known/jwt-vc-issuer//a//b"),
+    ("https://ex.com/a%2F", "https://ex.com/.well-known/jwt-vc-issuer/a%2F"),
+])
+def test_metadata_url_drops_the_slash_that_ends_the_path(iss, url):
+    # draft-ietf-oauth-sd-jwt-vc-28 §4.1: "any terminating / MUST be removed before
+    # inserting /.well-known/". Before 1.39.1 openvc asked for ".../jwt-vc-issuer/tenant/1/".
+    assert jwt_vc_issuer_metadata_url(iss) == url
 
 
 # --------------------------------------------------------------------------- #
@@ -91,11 +109,11 @@ def test_resolve_rejects_missing_kid_and_ambiguous_and_private():
 # pipeline integration (opt-in)
 # --------------------------------------------------------------------------- #
 
-def _https_issuer_token():
+def _https_issuer_token(iss=ISS):
     sk = P256SigningKey.generate(kid="key-1")
     cred = {
         "@context": [VC2], "id": "urn:uuid:1", "type": ["VerifiableCredential"],
-        "issuer": ISS, "credentialSubject": {"id": "did:example:subject"},
+        "issuer": iss, "credentialSubject": {"id": "did:example:subject"},
     }
     token = VcJwtProofSuite().sign(cred, signing_key=sk)
     jwk = dict(sk.public_jwk(), kid="key-1")
@@ -108,6 +126,36 @@ def test_pipeline_resolves_https_issuer_via_well_known():
     result = verify_credential(token, jwt_vc_issuer_fetch=fetch,
                                policy=VerificationPolicy(require_status=False))
     assert result.format == "vc-jwt" and result.issuer == ISS
+
+
+@pytest.mark.parametrize("lane", ["sync", "async"])
+@pytest.mark.parametrize("iss, named, verifies", [
+    (f"{ISS}/tenant/", f"{ISS}/tenant/", True),
+    (f"{ISS}/tenant", f"{ISS}/tenant", True),
+    (f"{ISS}/tenant/", f"{ISS}/tenant", False),
+    (f"{ISS}/tenant", f"{ISS}/tenant/", False),
+])
+def test_pipeline_two_issuers_that_share_a_metadata_url_are_not_confused(
+        lane, iss, named, verifies):
+    # §4.3: the `issuer` in the document "MUST be identical" to `iss`. The slash is dropped
+    # to build the URL only, never to compare the two.
+    token, jwk = _https_issuer_token(iss)
+    fetch = _fetch({f"{ISS}/.well-known/jwt-vc-issuer/tenant":
+                    {"issuer": named, "jwks": {"keys": [jwk]}}})
+
+    async def fetch_async(url):
+        return fetch(url)
+
+    def verify():
+        if lane == "sync":
+            return verify_credential(token, jwt_vc_issuer_fetch=fetch)
+        return asyncio.run(verify_credential_async(token, jwt_vc_issuer_fetch=fetch_async))
+
+    if verifies:
+        assert verify().issuer == iss
+    else:
+        with pytest.raises(KeyResolutionFailed, match="metadata issuer .* != token iss"):
+            verify()
 
 
 def test_pipeline_https_issuer_without_fetch_fails_closed():

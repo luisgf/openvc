@@ -184,6 +184,22 @@ presentation gets its `aud` / `nonce` from that presentation. A KB-JWT bound
 anywhere else rejects the whole response — see
 [SD-JWT VCs nested in a W3C presentation](Presentations#sd-jwt-vcs-nested-in-a-w3c-presentation).
 
+### Https issuer metadata
+
+The key of an https `iss` comes from the issuer's JWT VC Issuer Metadata when you pass
+`jwt_vc_issuer_fetch` ([Resolving issuer keys](Resolving-Issuer-Keys)), unless a trusted
+`x5c` chain supplies it (next section). The well-known segment goes between the host and
+the path, and a `/` that ends the path is dropped (draft-28 §4.1):
+
+| `iss` | Metadata URL |
+|---|---|
+| `https://issuer.example` | `https://issuer.example/.well-known/jwt-vc-issuer` |
+| `https://issuer.example/tenant` | `https://issuer.example/.well-known/jwt-vc-issuer/tenant` |
+| `https://issuer.example/tenant/` | the same as the previous one |
+
+The `issuer` in the document must be the token's `iss` character by character. So of the
+last two only the one the document names verifies; the other is `KeyResolutionFailed`.
+
 ### X.509 (`x5c`) issuer trust
 
 An issuer anchored on a trusted list (eIDAS / EUDI) can carry its certificate chain in the
