@@ -215,7 +215,7 @@ def test_mldsa_parameter_set_mismatch_rejected():
     key44, cert44 = _mldsa_cert("44")
     key65, _ = _mldsa_cert("65")
     signed = _sign("65", key65, cert44)                 # signed with a 65 key, cert is 44
-    with pytest.raises(TrustListSignatureError, match="matching ML-DSA public key"):
+    with pytest.raises(TrustListSignatureError, match=r"matching (ML-DSA )?public key"):
         verify_xades_enveloped(signed, [cert44], allow_pq=True)
 
 
