@@ -129,7 +129,8 @@ class _JcsProofSuite:
 
         JCS signs a number as an IEEE 754 double. An integer past ±2^53 whose digits are
         not the ones it signs is :class:`ProofMalformed`: carry a longer identifier as a
-        string (RFC 8785 §3.1).
+        string (RFC 8785 §3.1). For a presentation that includes the credentials inside it,
+        whatever proof they have.
 
         *created* is a ``datetime`` or ``None`` (the current UTC time): a naive value is
         UTC, never the host's local time, an aware one is converted, and the signed

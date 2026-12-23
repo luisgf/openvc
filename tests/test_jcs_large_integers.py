@@ -5,9 +5,10 @@ not the ones it signs (#398).
 RFC 8785 writes every JSON number as an IEEE 754 double. Past 2**53 several integers share one
 double, so ``1234567890123456789`` and ``1234567890123456790`` had one canonical form,
 ``1234567890123456800``: a signature over either verified the other, and openvc handed the
-caller the digits of the document, not the signed ones. §3.1 allows only numbers that a double
-can express and sends longer integers to strings, so an integer is now accepted only when it
-is the number its canonical text spells.
+caller the digits of the document, not the signed ones. An integer is now accepted only when
+it is the number its canonical text spells. That rule is openvc's own: §3.1 recommends strings
+for longer integers and allows every number that a double can express, 2**60 for one, which is
+refused here because its text has other digits.
 
 Negatives first. A document below is signed with the digits JCS writes and then served with
 other digits of the same double, which is what another conformant signer, or anybody who
@@ -18,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+import decimal
 import hashlib
 import json
 from decimal import Decimal
@@ -55,14 +57,19 @@ MESSAGE_BOUND = 200
 # (integer, the text JCS writes for its double): the digits differ.
 _REFUSED = [
     (2**53 + 1, b"9007199254740992"),
+    (12345678901234567, b"12345678901234568"),             # 17 digits
+    (123456789012345678, b"123456789012345680"),           # 18 digits
     (2**60, b"1152921504606847000"),                       # a double holds it; the text does not
     (2**63 - 1, b"9223372036854776000"),                   # RFC 8785 Appendix D, "int64Max"
     (2**64 - 1, b"18446744073709552000"),
     (1234567890123456789, b"1234567890123456800"),
     (1234567890123456790, b"1234567890123456800"),
+    (123456789012345678000, b"123456789012345680000"),     # a multiple of 1000
     (2**68, b"295147905179352830000"),                     # Appendix B lists the text on the right
     (10**21 + 1, b"1e+21"),
     (int(1e23), b"1e+23"),
+    (10**30 + 1, b"1e+30"),
+    (10**200 + 1, b"1e+200"),
 ]
 
 # The digits are the ones JCS writes, or spell the same number as its exponent form.
@@ -179,11 +186,24 @@ def test_a_string_carries_every_digit():
     assert first == b'{"n":"1234567890123456789"}' and first != second
 
 
-def test_a_number_written_as_a_float_needs_no_rule():
-    # json.loads reads it as the double itself, so the caller holds the signed value already
+def test_a_number_written_as_a_float_is_the_signed_double():
+    """``json.loads`` has rounded it already, so the caller holds the double that was signed.
+    ``int()`` of it is the exact value of that double, which is not what the text spells."""
     parsed = json.loads('{"n": 1234567890123456789.0}')
     assert canonicalize(parsed) == b'{"n":1234567890123456800}'
-    assert int(Decimal(repr(parsed["n"]))) == SIGNED
+    assert parsed["n"] == float(SIGNED)
+    assert int(parsed["n"]) == 1234567890123456768
+
+
+def test_the_rule_does_not_depend_on_the_decimal_context_of_the_caller():
+    # one that keeps one digit, and raises on whatever it rounds
+    signals = list(decimal.getcontext().traps)
+    with decimal.localcontext(decimal.Context(prec=1, Emax=9, Emin=-9, traps=signals)):
+        for value, text in _ACCEPTED:
+            assert canonicalize(value) == text
+        for value, _text in _REFUSED:
+            with pytest.raises(JcsError, match="string"):
+                canonicalize(value)
 
 
 _WIDE = st.one_of(
@@ -275,6 +295,47 @@ def test_the_pipeline_refuses_other_digits_sync_async_and_in_a_batch():
     batch = verify_many([_served(signed, SERVED[0]), signed])
     assert [item.ok for item in batch] == [False, True]
     assert isinstance(batch[0].error, ProofMalformed)
+
+
+def test_a_jcs_presentation_holds_the_credentials_inside_it_to_the_rule():
+    """The holder's proof signs the credentials it carries as well, so the rule reaches one
+    that has an RDF proof and verifies on its own. An RDF presentation of it still works."""
+    pytest.importorskip("pyld")
+    from openvc.openid4vp import verify_vp_token
+    from openvc.proof.data_integrity import DataIntegrityProofSuite
+
+    (key, vm), (holder, holder_vm) = _signer("Ed25519"), _signer("Ed25519")
+    holder_did = holder_vm.partition("#")[0]
+    credential = _credential(SERVED[0], issuer=vm.partition("#")[0])
+    credential["credentialSubject"]["id"] = holder_did
+    credential["@context"].append({"@vocab": "https://issuer.example/terms#"})
+    credential = DataIntegrityProofSuite().add_proof(
+        credential, signing_key=key, verification_method=vm)
+    verify_credential(credential)
+
+    def present(suite: Any, inner: dict) -> dict:
+        return suite.add_proof(
+            {"@context": ["https://www.w3.org/ns/credentials/v2"],
+             "type": ["VerifiablePresentation"], "holder": holder_did,
+             "verifiableCredential": [inner]},
+            signing_key=holder, verification_method=holder_vm,
+            proof_purpose="authentication", challenge="nonce-1", domain="verifier.example")
+
+    def verify(presentation: dict) -> Any:
+        return verify_vp_token(
+            {"q": [presentation]}, nonce="nonce-1", client_id="verifier.example",
+            dcql_query={"credentials": [{"id": "q", "format": "ldp_vc", "meta": {}}]})
+
+    accepted = verify(present(DataIntegrityProofSuite(), credential))
+    assert accepted.presentations[0].credentials[0].credential == credential
+
+    with pytest.raises(ProofMalformed, match="JCS"):                 # a wallet that uses openvc
+        present(EddsaJcsProofSuite(), credential)
+    # another wallet: it signs the text of the double, as openvc does for the number it spells
+    presentation = present(EddsaJcsProofSuite(), _served(credential, SIGNED))
+    presentation["verifiableCredential"] = [credential]
+    with pytest.raises(ProofMalformed, match="JCS"):
+        verify(presentation)
 
 
 # --------------------------------------------------------------------------- #

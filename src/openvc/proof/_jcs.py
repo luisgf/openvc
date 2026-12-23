@@ -10,8 +10,9 @@ points), and numbers use the **ECMAScript** ``Number.prototype.toString`` shorte
 form (RFC 8785 §3.2.2.3 / ECMA-262 §6.1.6.1.20).
 
 That form is the one of an IEEE 754 double, so past ±2^53 it can spell another number
-than the integer it was given. Such an integer is a :class:`JcsError`: the signature
-would not cover its digits (§3.1 sends longer integers to strings).
+than the integer it was given, even one that a double holds exactly (2^60 is written
+``1152921504606847000``). Such an integer is a :class:`JcsError`: the signature would not
+cover its digits. The rule is openvc's own; §3.1 recommends strings for longer integers.
 """
 from __future__ import annotations
 
