@@ -623,9 +623,14 @@ What was built:
 same day). `keys_sig=` works only with an explicit `anchor=`, emits a `DeprecationWarning`, and
 goes at the next MAJOR. There is no default anchor for it any more, and nothing falls back from
 the seal to it: a missing or bad seal is an error. Key list version 1, the only one it can verify,
-is below the default floor, so replaying the October chain takes four deliberate arguments. The
-versioning policy calls a default that changes a security decision MAJOR, so a MINOR is an exception
-to it, for one reason: the old default can no longer verify anything that EBSI serves.
+is below the default floor, so replaying the October chain takes four deliberate arguments.
+
+**It ships in a MINOR, 1.40.0, as an exception to the versioning policy** (the maintainer's third
+decision of the same day). The policy calls a default that changes a security decision MAJOR, and
+`anchor=` goes from `EUROPEUM_KEY_LIST_ANCHOR` to `None` here. The exception has one reason: the old
+default can no longer verify anything that EBSI serves. The alternative was to keep it, with a
+`DeprecationWarning`, until 2.0.
+The exception is recorded in `wiki/Versioning-and-Deprecation.md`, which keeps the rule itself.
 
 ### Security properties this gives, and does not
 
@@ -871,8 +876,9 @@ Golden fixtures are the drift alarm (invariant 6); the data to record exists now
    **Answered.** The library stayed out, Europeum made the switch in December 2026, and the
    maintainer decided on 2026-12-23: *(1)* the root is the seal certificate itself, pinned, with
    several pins allowed at once; *(2)* a key list signed with OpenPGP is accepted only with an
-   explicit anchor, and that lane is deprecated until the next MAJOR. The options and the
-   reasons are in D9. Implemented in [#464](https://github.com/luisgf/openvc/issues/464).
+   explicit anchor, and that lane is deprecated until the next MAJOR; *(3)* the change ships in a
+   MINOR, 1.40.0, as an exception to the versioning policy. The options and the reasons are in
+   D9. Implemented in [#464](https://github.com/luisgf/openvc/issues/464).
 8. **Scope of the live smoke.** Add Core v1 preprod and TNL verification to the weekly workflow
    now, or after the prod launch? (Preprod is public, read-only and holds 244 issuers; the TNL
    pilot nodes hold almost nothing.) #347 added both now, as a default pending confirmation.

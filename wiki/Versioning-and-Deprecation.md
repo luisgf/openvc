@@ -16,6 +16,15 @@ Given a released `MAJOR.MINOR.PATCH`:
   optional parameter, a new *defaulted* field on a result/policy dataclass).
 - **PATCH** — backwards-compatible bug and security fixes with no API change.
 
+The rule on defaults has one recorded exception, a maintainer decision for 1.40.0 that does
+not loosen it. `openvc_ebsi.nodes.verify_node_list` no longer has a default OpenPGP anchor
+(`anchor=` used to be `EUROPEUM_KEY_LIST_ANCHOR` and is now `None`), so a call that passes
+`keys_sig=` alone is refused. It was judged MINOR for this case alone, because the old default
+could only verify version 1 of EBSI's key list, which EBSI stopped serving on 2026-12-14, and
+because `keys_sig=` still works with an explicit `anchor=`
+([#464](https://github.com/luisgf/openvc/issues/464)). Any other default that changes a
+security decision is MAJOR unless the CHANGELOG records an equally narrow decision.
+
 ## What the guarantee covers
 
 The **stable public API** is every name in a public module's `__all__`, reached from

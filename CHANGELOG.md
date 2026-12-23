@@ -41,9 +41,10 @@ All notable changes to **openvc** are documented here. The format follows
     but EBSI's chain of October 2026 also needs `list_floor=4` and `keys_floor=1`. Leaving
     `keys_sig=` out is a `NodeListConfigError` too, where it was a `TypeError`.
   - **This is an exception to the versioning policy**, which makes "a default that changes a
-    security decision" MAJOR. It goes in a MINOR for one reason: the old default could only
-    verify key list version 1. EBSI stopped serving that version on 2026-12-14, so no call that
-    relies on the default can succeed on a current list.
+    security decision" MAJOR. The maintainer decided on 2026-12-23 to ship it in a MINOR, for
+    one reason: the old default could only verify key list version 1. EBSI stopped serving that
+    version on 2026-12-14, so no call that relies on the default can succeed on a current list.
+    `wiki/Versioning-and-Deprecation.md` records the exception and keeps the rule.
   - **Why the floors matter now.** Node list version 4 is valid until 2027-01-04 and its two
     signers are still custodians. For a caller that stores nothing, the floor is what refuses a
     replay of it.
