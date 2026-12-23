@@ -94,14 +94,22 @@ def _concat_kdf(z: bytes, keydatalen_bits: int, alg_id: bytes, apu: bytes, apv: 
 def decrypt_compact(token: str, *, key: KeyAgreementKey) -> bytes:
     """Decrypt a JWE Compact *token* to its plaintext bytes.
 
-    Accepts only direct ``ECDH-ES`` + ``A128GCM`` / ``A256GCM`` over a P-256 ephemeral
-    key (allow-listed before any crypto). *key* is the recipient's
-    :class:`~openvc.keys.KeyAgreementKey`; the raw ECDH runs inside it, so a
-    Vault/HSM private half never enters the process. Raises
+    *token* is a ``str``: ``bytes`` are refused, not decoded. Accepts only direct
+    ``ECDH-ES`` + ``A128GCM`` / ``A256GCM`` over a P-256 ephemeral key (allow-listed before
+    any crypto). *key* is the recipient's :class:`~openvc.keys.KeyAgreementKey`; the raw
+    ECDH runs inside it, so a Vault/HSM private half never enters the process. Raises
     :class:`UnsupportedJweAlgorithm` for a disallowed ``alg``/``enc``,
-    :class:`JweMalformed` for a bad shape/header/ephemeral key, and
+    :class:`JweMalformed` for a bad shape/header/ephemeral key, for a *token* that is not a
+    ``str`` or a *key* that lacks ``crv``, ``kid`` or ``agree``, and
     :class:`JweDecryptionFailed` if the authentication tag does not verify.
     """
+    # A caller's mistake (a form field handed over as bytes, a signing key) is refused
+    # typed, not as the TypeError / AttributeError its first use would raise (#392).
+    if not isinstance(token, str):
+        raise JweMalformed(f"JWE token must be a str, not {type(token).__name__}")
+    if not isinstance(key, KeyAgreementKey):
+        raise JweMalformed(
+            f"JWE key must be a KeyAgreementKey (crv, kid and agree), not {type(key).__name__}")
     if len(token) > MAX_JWE_BYTES:
         raise JweMalformed(f"JWE token exceeds {MAX_JWE_BYTES} bytes")
     parts = token.split(".")

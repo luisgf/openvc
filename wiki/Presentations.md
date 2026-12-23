@@ -322,7 +322,10 @@ for `dc+sd-jwt`, `doctype_value` for `mso_mdoc`, and
 
 Under the High Assurance Interoperability Profile the wallet encrypts the
 whole response object into a JWE against the verifier's key-agreement key.
-`verify_encrypted_vp_response` decrypts (ECDH-ES) and verifies in one call:
+`verify_encrypted_vp_response` decrypts (ECDH-ES) and verifies in one call.
+The response is a `str`, so a framework that hands over `bytes` needs
+`.decode("ascii")` first, and a custom key backend needs all three
+`KeyAgreementKey` members (`crv`, `kid`, `agree`):
 
 <!-- docs: no-run -->
 ```python
