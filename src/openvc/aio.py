@@ -80,6 +80,7 @@ from .verify import (
     _bytes_to_credential,
     _check_di_types,
     _check_sd_jwt_types,
+    _check_token_status_value,
     _check_types,
     _di_suite,
     _enforce_status_issuer,
@@ -512,6 +513,7 @@ async def _check_status_async(
                         raise CredentialRevoked("token is revoked")
                     if ietf.suspended:
                         raise CredentialSuspended("token is suspended")
+                    _check_token_status_value(ietf, policy)
                     result = result if result is not None else ietf
         elif ietf_source.get("status") is not None and policy.require_status:
             raise StatusUnavailable(

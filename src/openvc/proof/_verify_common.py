@@ -642,6 +642,27 @@ def non_negative_seconds(value: Any, *, name: str, error: type[Exception] = Proo
     return seconds
 
 
+def token_status_codes(value: Any, *, error: type[Exception] = ProofError) -> frozenset[int]:
+    """Validate ``accepted_token_statuses`` and return it as plain ``int`` codes: a
+    ``frozenset`` of IETF status values from 0x03 to 0xFF, else *error*. This is the one
+    rule every entry point that takes the knob applies, before it reads anything else.
+
+    The three values below 0x03 are the ones openvc knows (draft-ietf-oauth-status-list
+    §7.1), so listing one is a mistake: VALID needs no listing, and INVALID and SUSPENDED
+    keep their own errors."""
+    if type(value) is not frozenset:
+        raise error("accepted_token_statuses must be a frozenset of status values, "
+                    f"got {_shown(value)}")
+    codes = set()
+    for item in value:
+        code = _plain_int(item)
+        if code is None or not 0x03 <= code <= 0xFF:
+            raise error("accepted_token_statuses takes status values from 0x03 to 0xFF, "
+                        f"got {_shown(item)}")
+        codes.add(code)
+    return frozenset(codes)
+
+
 def check_iat_freshness(
     iat: Any, *, max_age_s: int, leeway_s: int, current: float, subject: str,
 ) -> int:

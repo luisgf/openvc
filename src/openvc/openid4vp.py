@@ -51,8 +51,9 @@ Credential status (revocation / suspension) is checked when the caller passes
 ``jwt_vc_json`` and ``ldp_vc`` credential, nested ones included, goes through
 :func:`openvc.verify_credential`'s status check. Without a resolver a declared status
 is skipped unless *require_status* is set, which defaults to ``False`` here (unlike
-:class:`~openvc.VerificationPolicy`, which fails closed by default). An ``mso_mdoc``'s
-status is not checked by this layer.
+:class:`~openvc.VerificationPolicy`, which fails closed by default). An IETF status
+value that openvc does not know is refused, unless *accepted_token_statuses* lists it. An
+``mso_mdoc``'s status is not checked by this layer.
 """
 from __future__ import annotations
 
@@ -71,6 +72,7 @@ from .proof._verify_common import (
     leeway_seconds,
     non_negative_seconds,
     safe_repr,
+    token_status_codes,
 )
 from .proof.errors import ClaimsInvalid
 
@@ -240,6 +242,7 @@ def verify_vp_token(
     resolve_status_list: Any = None,
     resolve_status_list_token: Any = None,
     require_status: bool = False,
+    accepted_token_statuses: frozenset[int] = frozenset(),
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
 ) -> VpTokenVerification:
@@ -282,6 +285,13 @@ def verify_vp_token(
     response-encryption key thumbprint for that transcript (``None`` when unencrypted).
     The verified :class:`VerifiedPresentation` carries one :class:`openvc.mdoc.VerifiedMdoc`
     per document in ``credentials``.
+
+    *accepted_token_statuses* is ``VerificationPolicy.accepted_token_statuses`` for every
+    credential of the response: the IETF status values you accept beside VALID, a
+    ``frozenset`` of values from 0x03 to 0xFF (empty by default; anything else is an
+    :class:`OpenID4VPError`, up front). When *resolve_status_list_token* finds a value that
+    openvc does not know and this does not list, the response is refused
+    (:class:`~openvc.verify.TokenStatusNotAccepted`).
 
     *allow_pq* (**EXPERIMENTAL**, ADR-0010, default ``False``; exactly ``True`` or
     ``False``, else :class:`OpenID4VPError` up front) opts every lane into ML-DSA: the
@@ -443,6 +453,7 @@ def verify_vp_token(
     # off, and a lane with no SD-JWT in it would otherwise never look at kb_max_age_s.
     leeway_seconds(leeway_s, error=OpenID4VPError)
     non_negative_seconds(kb_max_age_s, name="kb_max_age_s", error=OpenID4VPError)
+    token_status_codes(accepted_token_statuses, error=OpenID4VPError)
     _check_allow_pq(allow_pq)
     if not nonce:
         raise ClaimsInvalid("verify_vp_token requires a non-empty nonce")
@@ -470,6 +481,7 @@ def verify_vp_token(
                     require_holder_binding=require_holder_binding,
                     jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
                     x5c_trust_anchors=x5c_trust_anchors,
+                    accepted_token_statuses=accepted_token_statuses,
                     resolve_status_list=resolve_status_list,
                     resolve_status_list_token=resolve_status_list_token,
                     require_status=require_status, kb_max_age_s=kb_max_age_s,
@@ -499,6 +511,7 @@ def verify_encrypted_vp_response(
     resolve_status_list: Any = None,
     resolve_status_list_token: Any = None,
     require_status: bool = False,
+    accepted_token_statuses: frozenset[int] = frozenset(),
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
 ) -> VpTokenVerification:
@@ -513,12 +526,14 @@ def verify_encrypted_vp_response(
     *client_id* binding). The response ``state`` is **not** checked here — match it to
     your session yourself (call :func:`openvc.jwe.decrypt_compact` if you need the raw
     response object). Raises :class:`~openvc.jwe.JweError` on a decryption failure and
-    the same errors as :func:`verify_vp_token` thereafter. *allow_pq* (**EXPERIMENTAL**)
-    is :func:`verify_vp_token`'s; the JWE itself stays classical (ADR-0010 D9).
+    the same errors as :func:`verify_vp_token` thereafter. *accepted_token_statuses* and
+    *allow_pq* (**EXPERIMENTAL**) are :func:`verify_vp_token`'s; the JWE itself stays
+    classical (ADR-0010 D9).
     """
     from .jwe import decrypt_compact
 
     leeway_seconds(leeway_s, error=OpenID4VPError)     # before the decryption, not after it
+    token_status_codes(accepted_token_statuses, error=OpenID4VPError)
     _check_allow_pq(allow_pq)
     plaintext = decrypt_compact(response, key=key)
     try:
@@ -536,6 +551,7 @@ def verify_encrypted_vp_response(
         require_holder_binding=require_holder_binding,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
         x5c_trust_anchors=x5c_trust_anchors,
+        accepted_token_statuses=accepted_token_statuses,
         resolve_status_list=resolve_status_list,
         resolve_status_list_token=resolve_status_list_token,
         require_status=require_status, allow_pq=allow_pq)
@@ -765,6 +781,7 @@ def _verify_one(
     resolve_status_list: Any = None,
     resolve_status_list_token: Any = None,
     require_status: bool = False,
+    accepted_token_statuses: frozenset[int] = frozenset(),
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
 ) -> VerifiedPresentation:
@@ -814,6 +831,7 @@ def _verify_one(
             require_holder_binding=require_holder_binding,
             jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
             x5c_trust_anchors=x5c_trust_anchors,
+            accepted_token_statuses=accepted_token_statuses,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
             require_status=require_status, kb_max_age_s=kb_max_age_s, allow_pq=allow_pq)
@@ -827,6 +845,7 @@ def _verify_one(
             require_holder_binding=require_holder_binding,
             jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
             x5c_trust_anchors=x5c_trust_anchors,
+            accepted_token_statuses=accepted_token_statuses,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
             require_status=require_status, allow_pq=allow_pq)
@@ -839,6 +858,7 @@ def _verify_one(
             require_holder_binding=require_holder_binding,
             jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
             x5c_trust_anchors=x5c_trust_anchors,
+            accepted_token_statuses=accepted_token_statuses,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
             require_status=require_status, allow_pq=allow_pq)
@@ -851,6 +871,7 @@ def _verify_one(
             require_holder_binding=require_holder_binding,
             jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
             x5c_trust_anchors=x5c_trust_anchors,
+            accepted_token_statuses=accepted_token_statuses,
             resolve_status_list=resolve_status_list,
             resolve_status_list_token=resolve_status_list_token,
             require_status=require_status, allow_pq=allow_pq)
@@ -957,6 +978,7 @@ def _verify_sd_jwt_vc(
     resolve_status_list: Any = None,
     resolve_status_list_token: Any = None,
     require_status: bool = False,
+    accepted_token_statuses: frozenset[int] = frozenset(),
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
 ) -> VerifiedPresentation:
@@ -979,6 +1001,7 @@ def _verify_sd_jwt_vc(
             f"a {FORMAT_SD_JWT_VC} Presentation for {query_id!r} must be an SD-JWT")
     policy = VerificationPolicy(
         audience=client_id, nonce=nonce, require_key_binding=require_binding,
+        accepted_token_statuses=accepted_token_statuses,
         require_status=require_status, now=now, leeway_s=leeway_s,
         kb_max_age_s=kb_max_age_s, allow_pq=allow_pq)
     result = verify_credential(
@@ -1033,6 +1056,7 @@ def _verify_jwt_vp(
     resolve_status_list: Any = None,
     resolve_status_list_token: Any = None,
     require_status: bool = False,
+    accepted_token_statuses: frozenset[int] = frozenset(),
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
     type_values: list[list[str]] | None = None,
@@ -1047,6 +1071,7 @@ def _verify_jwt_vp(
     # Nested SD-JWT VCs are held to the caller's KB-JWT window too, not the default, and
     # need a KB-JWT at all when the query requires holder binding.
     policy = VerificationPolicy(require_status=require_status, now=now, leeway_s=leeway_s,
+                                accepted_token_statuses=accepted_token_statuses,
                                 kb_max_age_s=kb_max_age_s, require_key_binding=require_binding,
                                 allow_pq=allow_pq)
     # resolver mode authenticates the holder from `iss`, so require_holder_binding binds
@@ -1084,6 +1109,7 @@ def _verify_ldp_vp(
     resolve_status_list: Any = None,
     resolve_status_list_token: Any = None,
     require_status: bool = False,
+    accepted_token_statuses: frozenset[int] = frozenset(),
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
     type_values: list[list[str]] | None = None,
@@ -1149,6 +1175,7 @@ def _verify_ldp_vp(
     # Nested SD-JWT VCs are held to the caller's KB-JWT window too, not the default, and
     # need a KB-JWT at all when the query requires holder binding.
     policy = VerificationPolicy(require_status=require_status, now=now, leeway_s=leeway_s,
+                                accepted_token_statuses=accepted_token_statuses,
                                 kb_max_age_s=kb_max_age_s, require_key_binding=require_binding,
                                 allow_pq=allow_pq)
     credentials = tuple(
@@ -1302,6 +1329,7 @@ def _verify_bare_w3c_vc(
     resolve_status_list: Any = None,
     resolve_status_list_token: Any = None,
     require_status: bool = False,
+    accepted_token_statuses: frozenset[int] = frozenset(),
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S,
     allow_pq: bool = False,
 ) -> VerifiedPresentation:
@@ -1318,6 +1346,7 @@ def _verify_bare_w3c_vc(
     # None also keeps RFC 7519 §4.1.3 closed: a VC-JWT that is restricted to an audience
     # (carries `aud`) is rejected, since no audience can name this verifier.
     policy = VerificationPolicy(
+        accepted_token_statuses=accepted_token_statuses,
         require_status=require_status, now=now, leeway_s=leeway_s, kb_max_age_s=kb_max_age_s,
         allow_pq=allow_pq)
     result = verify_credential(

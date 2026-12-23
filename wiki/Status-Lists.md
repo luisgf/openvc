@@ -306,6 +306,39 @@ revoked credential anyway, set `VerificationPolicy(require_not_revoked=False)`
 and read `result.status.revoked`; suspension still rejects. See
 [Waiving expiry or revocation](Getting-Started#waiving-expiry-or-revocation).
 
+### IETF status values openvc does not know
+
+An IETF status is a number from 0 to 255, and openvc knows three: `0x00` (VALID), `0x01`
+(INVALID, `CredentialRevoked`) and `0x02` (SUSPENDED, `CredentialSuspended`). The draft
+leaves `0x03` and `0x0C` to `0x0F` to each application and reserves the rest (§7.1), so
+openvc cannot tell what another value says about the credential, and refuses it with
+`openvc.verify.TokenStatusNotAccepted`. Before 1.40.0 the credential verified, with
+`revoked` and `suspended` both `False`.
+
+If an issuer uses a value of its own and you accept it, list it:
+
+<!-- docs: no-run -->
+```python
+RENEWAL_DUE = 0x03      # agreed with this issuer: still valid, ask the holder to renew
+
+result = verify_credential(
+    token,
+    policy=VerificationPolicy(accepted_token_statuses=frozenset({RENEWAL_DUE})),
+    resolve_status_list_token=default_status_list_token_resolver(),
+)
+renewal_due = result.status is not None and result.status.status == RENEWAL_DUE
+```
+
+- The list is a `frozenset` of values from `0x03` to `0xFF`; anything else is an
+  `InvalidPolicy`. INVALID and SUSPENDED cannot be listed.
+- `verify_vp_token` and `verify_encrypted_vp_response` take the same argument.
+- When a credential also has a W3C `credentialStatus` that was checked, `result.status` is
+  the result of that one, so a listed value does not show there.
+- A [schema credential](Credential-Schemas#the-two-schema-types) does not inherit the list:
+  a value means what its own issuer says it does.
+- `check_token_status` reports the value and refuses nothing. If you call it yourself,
+  compare the `status` of its result with `STATUS_VALID`.
+
 ## Hardening you get for free
 
 - **Anti-swap**: a status-list token's `sub` must equal the URI it was fetched

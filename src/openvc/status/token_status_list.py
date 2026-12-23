@@ -212,7 +212,9 @@ def check_token_status(
 
     Returns ``None`` if the token carries no status-list reference. Never raises
     on a non-VALID status — turning INVALID/SUSPENDED into a hard failure is the
-    verifier's policy — only on malformed data or a resolve failure.
+    verifier's policy — only on malformed data or a resolve failure. To decide on the
+    result yourself, compare its ``status`` with :data:`STATUS_VALID`: any value past
+    SUSPENDED leaves both ``revoked`` and ``suspended`` false.
     """
     ref = parse_token_status_ref(claims)
     if ref is None:
