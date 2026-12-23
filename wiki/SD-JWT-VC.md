@@ -250,6 +250,25 @@ In production, resolve Type Metadata over the network with the SSRF-guarded
 default — `openvc.resolvers.default_type_metadata_resolver` — instead of the
 in-memory lambda above.
 
+How the `claims` metadata is read (draft-28 §5.6):
+
+- **A malformed rule is an error, not a missing rule.** `claims`, when present, is an array
+  of objects, each with a `path`, an optional boolean `mandatory` and an optional `sd` of
+  `always`, `allowed` or `never`. Anything else, an explicit `null` included, raises
+  `TypeMetadataResolutionError`. A malformed `display` or `svg_id`, or a property openvc does
+  not know, is never a reason to reject the credential.
+- **A type inherits the claims of the type it `extends`.** Where both describe the same path,
+  the properties the extending type sets replace the inherited ones and the others still
+  hold, so an entry with only a `display` keeps an inherited `mandatory: true`. An extending
+  type cannot make a mandatory claim optional or change an `sd` of `always` or `never`:
+  `TypeMetadataResolutionError`.
+- **`mandatory` is checked on the payload you pass.** When a key or an index on the way to
+  the claim is missing and nothing is left to select, that is `TypeMetadataClaimsInvalid`. An
+  empty array has nothing missing. `verified.claims` holds only what the holder disclosed, so
+  a mandatory claim that the holder withheld is reported as missing.
+- **`sd` is not enforced.** openvc does not check that a claim was selectively disclosable, or
+  that it was not, as its `sd` says.
+
 ## W3C credentials secured as SD-JWT (`vc+sd-jwt`)
 
 The same suite verifies a W3C VCDM credential secured with SD-JWT, as defined by
