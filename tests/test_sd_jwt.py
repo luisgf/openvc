@@ -187,7 +187,7 @@ def test_expired_token_is_rejected():
 
 
 def test_disclosable_exp_is_refused_at_issue():
-    # #229 (draft-19 §2.2.2.3, RFC 9901 §9.7): a disclosable `exp` is withholdable, and a
+    # #229 (draft-28 §2.2.2.3, RFC 9901 §9.7): a disclosable `exp` is withholdable, and a
     # withheld one reads as absent — an expired credential would verify. Refused before
     # signing; the full matrix is tests/test_sdjwt_non_disclosable.py.
     with pytest.raises(SdJwtError, match="'exp' must not be selectively disclosable"):
@@ -204,7 +204,7 @@ def test_expected_vct_mismatch_is_rejected():
 
 
 def test_aka_vcts_is_accepted_and_not_an_expected_vct_alias():
-    """draft-18 §2.2.2.2: additional types travel with the payload; expected_vct stays exact."""
+    """draft-28 §2.2.2.2: additional types travel with the payload; expected_vct stays exact."""
     key = _issuer_key()
     alias = "urn:example:eudi:pid"
     claims = {**_base_claims(), "aka_vcts": [alias]}
@@ -224,7 +224,7 @@ def test_aka_vcts_is_accepted_and_not_an_expected_vct_alias():
     [VCT],
     "urn:example:not-an-array",
 ])
-def test_aka_vcts_fails_closed_on_the_draft_18_shape(aka):
+def test_aka_vcts_fails_closed_on_a_malformed_shape(aka):
     key = _issuer_key()
     claims = {**_base_claims(), "aka_vcts": aka}
     with pytest.raises(ClaimsInvalid, match="aka_vcts"):

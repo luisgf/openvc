@@ -1,16 +1,16 @@
 """
 openvc.status.token_status_list — IETF Token Status List
-(draft-ietf-oauth-status-list-21; IESG-approved and in the RFC Editor queue as of
-2026-07, intended Proposed Standard — no RFC number yet). The codec is pinned
-byte-for-byte to the draft §4.1 examples in ``tests/test_conformance_status_list``.
+(draft-ietf-oauth-status-list-22; IESG-approved and in the RFC Editor queue as of
+2026-12, intended Proposed Standard — no RFC number yet). The codec is pinned
+byte-for-byte to the draft §4.2 examples in ``tests/test_conformance_status_list``.
 
 The second status-list encoding, alongside the W3C Bitstring list in
 ``openvc.status.bitstring``. The differences that matter:
 
 * **Multi-bit statuses.** Each referenced token gets ``bits`` in {1, 2, 4, 8},
   so a status is a value (0-255, constrained by ``bits``), not just a set/clear
-  bit. ``0x00`` = VALID, ``0x01`` = INVALID (revoked), ``0x02`` = SUSPENDED; the
-  rest are application-specific.
+  bit. ``0x00`` = VALID, ``0x01`` = INVALID (revoked), ``0x02`` = SUSPENDED;
+  ``0x03`` and ``0x0C``-``0x0F`` are application-specific and the rest are reserved (§7.1).
 * **LSB-first packing.** Index 0 occupies the *lowest* ``bits`` bits of byte 0
   (the W3C list is MSB-first); index 1 the next ``bits`` up, and so on.
 * **DEFLATE/zlib** compression (the W3C list uses gzip).

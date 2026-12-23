@@ -2,7 +2,7 @@
 tests/test_sd_jwt_vc_dc_typ_ietf_only.py — the ``dc+sd-jwt`` issuer typ always means an IETF
 SD-JWT VC, whatever else the payload carries (#272; the other direction is #264).
 
-draft-ietf-oauth-sd-jwt-vc-19 §2.2.1 types an IETF SD-JWT VC ``dc+sd-jwt``: that typ says
+draft-ietf-oauth-sd-jwt-vc-28 §2.2.1 types an IETF SD-JWT VC ``dc+sd-jwt``: that typ says
 the payload follows the SD-JWT VC rules, and §2.2.2.3 makes ``vct`` REQUIRED in it. The
 OpenID4VP 1.0 ``dc+sd-jwt`` Credential Format is the same thing: a DCQL query of that
 format asks for an IETF SD-JWT VC, not for a W3C VCDM credential. #264 closed one direction:

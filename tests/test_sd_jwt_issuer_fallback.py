@@ -1334,7 +1334,7 @@ def test_a_presented_issuer_member_that_names_the_same_issuer_verifies(
 ])
 def test_a_disclosed_sub_or_jti_is_reconciled_with_the_credential_like_a_body_one(
         call, form, typ, named_by, claim, contradicting, agreeing, match):
-    # draft-19 lets `sub` be selectively disclosed, and `jti` is not on the list of claims
+    # draft-28 §2.2.2.3 lets `sub` be selectively disclosed, and `jti` is not on the list of claims
     # that may not be, so the holder can present one that the body does not carry. The
     # reconciliation reads the PROCESSED claims, as it reads a `sub` / `jti` of the body.
     def token(value):

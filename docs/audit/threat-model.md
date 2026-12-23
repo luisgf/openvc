@@ -493,7 +493,7 @@ negative corpus are the drift alarm (see [assurance.md](assurance.md)).
 | I3 | PQ (ML-DSA) never in the default allow-list — opt-in only, switched on by exactly `True` (any other value, a configuration string `"false"` included, is a `ProofError` at construction on `VcJwtProofSuite` and a `SdJwtError` on `SdJwtVcProofSuite`, never read as truthy; #341). A non-object JWK handed to `VcJwtProofSuite` is a `ProofError`, not a bare `AttributeError` that would escape `verify_many` | `proof/vc_jwt.py:135` (`VcJwtProofSuite.__init__`, `_jwk_to_key`); `proof/sd_jwt.py` (`SdJwtVcProofSuite.__init__`) | `test_mldsa.py`, `test_vcjwt_input_hygiene.py` |
 | I4 | DI `verificationMethod` bound to the credential `issuer` DID | `verify.py:628-641` | `test_di_*` |
 | I5 | VC-JWT, and a W3C SD-JWT (a payload that names a VCDM base context, whatever its issuer `typ`), reconcile the JWT envelope with the credential (`iss`/`sub`/`jti`); every identifier a present `issuer` carries must be `iss`; with no `iss` member and a W3C `typ` (or none), the body `issuer` stands in for it (#290) | `proof/vc_jwt.py:360-381`; `issuer_identifiers` (`proof/_verify_common.py`); `_vcdm_issuer` (`proof/sd_jwt.py`) | `test_vc_jwt.py`, `test_sd_jwt_vcdm_consistency.py`, `test_sd_jwt_issuer_fallback.py` |
-| I6 | x5c leaf SAN bound to `iss`; binding after path-validation; a `dNSName` binds only an unambiguous https `iss` | `x5c.py:56-70,151-154`; `_parse_https_issuer` (`jwt_vc_issuer.py`) | `test_x5c*`, `test_sd_jwt.py:425`, `test_https_issuer_identifier.py` |
+| I6 | x5c leaf SAN bound to `iss`, always (SD-JWT VC draft-28 §2.5 lets a recipient accept an unbound or absent `iss`), on the tokens that carry an `x5c`: one that does not is resolved from its `iss`, trust anchors or not; binding after path-validation; a `dNSName` binds only an unambiguous https `iss` | `x5c.py:56-70,151-154`; `_parse_https_issuer` (`jwt_vc_issuer.py`) | `test_x5c*`, `test_sd_jwt.py:425`, `test_https_issuer_identifier.py` |
 | I7 | Present-but-unparseable timestamp fails **closed** | `proof/_verify_common.py:84-85`; `check_jwt_temporal` (same module) | `test_di_jcs.py`, `test_sd_jwt.py:333`, `test_jose_temporal_claims.py`, `test_vc_jwt_numeric_dates.py`, `test_sd_jwt_vcdm_validity.py` |
 | I8 | `require_status=True` by default; declared-but-unresolvable status rejects, and so does a `credentialStatus` entry of an unrecognised type even next to a recognised one (`unrecognised_status_entries`, raised before any resolver runs; `require_status=False` and `check_credential_status` still skip it) | `verify.py:147,781-787` | `test_status.py`, `test_status_unrecognised_entry.py` |
 | I9 | Signing goes through the `SigningKey` protocol — no private key in-process | `proof/vc_jwt.py:75-92`; `proof/_jws.py:53` | `test_keys*` |
@@ -629,13 +629,13 @@ items marked **✅ Resolved** have since been fixed and stay here as an audit tr
   KB-JWT presented against it is refused and a KB-stripped presentation verifies with
   `key_bound=False`. **Narrowed in #229:** `SdJwtVcProofSuite.issue` refuses to make
   `iss` / `nbf` / `exp` / `cnf` / `vct` / `vct#integrity` / `aka_vcts` / `status`
-  (draft-ietf-oauth-sd-jwt-vc-19 §2.2.2.3), `credentialStatus` and `@context` (plus
+  (draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.3), `credentialStatus` and `@context` (plus
   the VCDM validity window on a VCDM payload) selectively disclosable through
   `disclosable` (digests a caller writes into `claims` itself are signed as given).
   `verify()` rejects (`SdJwtError`) a
   presentation that presents such a disclosure, or one of its sub-claims, and a
   `dc+sd-jwt` that has no `vct` (`ClaimsInvalid`, whatever its `@context`, #272:
-  draft-19 §2.2.1 makes that typ mean the SD-JWT VC rules, so a VCDM `@context` does
+  draft-28 §2.2.1 makes that typ mean the SD-JWT VC rules, so a VCDM `@context` does
   not waive the REQUIRED `vct`). A `vc+sd-jwt`, a draft-era `vc+ld+json+sd-jwt` or a
   token with no `typ` (#288, #289) is accepted only as a conforming VCDM payload (a base
   context first in `@context`, a `type` that says credential: #275), so without one it is

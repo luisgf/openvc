@@ -222,7 +222,7 @@ def _vct_withheld(claims):
     lambda: _vct_withheld(_ietf()),
 ], ids=["with-vct", "no-vct", "empty-vct", "vct-withheld"])
 def test_vc_sd_jwt_typ_refuses_an_ietf_payload(run, form, make):
-    # #264: draft-ietf-oauth-sd-jwt-vc-19 dropped the transitional acceptance of
+    # #264: draft-19 of the SD-JWT VC spec dropped the transitional acceptance of
     # `vc+sd-jwt`; an IETF SD-JWT VC is typed `dc+sd-jwt`. Neither a vct-bearing payload
     # nor one that reads as vct-less (the old typ-only VCDM signal, which skipped the
     # REQUIRED vct) gets through on the W3C typ.
