@@ -43,17 +43,19 @@ class NodeListError(EbsiError):
     """Base class for every failure of the Trusted Nodes List verifier
     (:func:`openvc_ebsi.nodes.verify_node_list`).
 
-    The leaves are in the order the verifier can raise them. A caller that only wants
-    "do not use this list" catches this class; one that wants to alert differently on
-    "the list is old" (:class:`NodeListExpired`) and "the list is forged"
+    A caller that only wants "do not use this list" catches this class; one that wants to
+    alert differently on "the list is old" (:class:`NodeListExpired`), "this openvc is old"
+    (:class:`NodeListSealExpired`) and "the list is forged"
     (:class:`NodeListSignatureError`) catches the leaves."""
 
 
 class NodeListConfigError(NodeListError):
     """The caller passed a bad argument: an environment that is not ``pilot`` /
     ``preprod`` / ``prod``, a missing or non-datetime ``now``, input that is not
-    ``bytes``, a malformed ``Accepted`` pair, anchor, floor, ``min_threshold`` or
-    ``max_age``. Nothing about the list is judged: fix the call."""
+    ``bytes``, a malformed ``Accepted`` pair, seal anchor, anchor, floor,
+    ``min_threshold`` or ``max_age``, not exactly one of ``keys_seal`` and ``keys_sig``,
+    ``keys_sig`` without an explicit ``anchor``, or the pin of one given with the proof of
+    the other. Nothing about the list is judged: fix the call."""
 
 
 class NodeListMalformed(NodeListError):
@@ -69,9 +71,32 @@ class OpenPgpError(NodeListMalformed):
     reader never guesses."""
 
 
+class CmsError(NodeListMalformed):
+    """The minimal CMS reader met a construct outside the one profile it accepts (a
+    detached CAdES B-B seal in DER: one signer, SHA-256, RSA PKCS #1 v1.5, the four
+    mandatory signed attributes) or bytes that are not well-formed DER. The embedded
+    certificates and the unsigned attributes are not judged, because nothing depends on
+    them."""
+
+
 class NodeListSignatureError(NodeListError):
-    """A signature by an allowed key does not verify, or the key list is not signed by
-    the anchor. One bad signature rejects the whole file, as the publisher's rules say."""
+    """A signature by an allowed key does not verify, or the key list is not sealed by a
+    pinned certificate (or, with ``keys_sig``, not signed by the anchor): a seal made with
+    another certificate or over other bytes, or with its signed part altered. One bad
+    signature rejects the whole file, as the publisher's rules say."""
+
+
+class NodeListSealExpired(NodeListError):
+    """The key list's seal is genuine, but ``now`` is at or after the ``notAfter`` of the
+    pinned certificate that made it. If the list was not fetched just now, fetch it again:
+    Europeum may have sealed it with a newer certificate since. If the error stays, the pin
+    is out of date: upgrade ``openvc-core``, or pass the successor certificate in
+    ``seal_anchors`` once you have checked it out of band."""
+
+
+class NodeListSealNotYetValid(NodeListError):
+    """The key list's seal is genuine, but the pinned certificate that made it starts more
+    than 300 seconds after ``now``: a wrong clock on this side, most likely."""
 
 
 class NodeListThresholdError(NodeListError):

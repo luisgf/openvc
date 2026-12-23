@@ -16,6 +16,18 @@ Given a released `MAJOR.MINOR.PATCH`:
   optional parameter, a new *defaulted* field on a result/policy dataclass).
 - **PATCH** — backwards-compatible bug and security fixes with no API change.
 
+The rule on defaults has one recorded exception, a maintainer decision for 1.40.0 that does
+not loosen it. `openvc_ebsi.nodes.verify_node_list` no longer has a default OpenPGP anchor
+(`anchor=` used to be `EUROPEUM_KEY_LIST_ANCHOR` and is now `None`), so a call that passes
+`keys_sig=` alone is refused. It was judged MINOR for this case alone, because the old default
+could only verify version 1 of EBSI's key list, which EBSI stopped serving on 2026-12-14, and
+because `keys_sig=` still works with an explicit `anchor=`
+([#464](https://github.com/luisgf/openvc/issues/464)). Any other default that changes a
+security decision is MAJOR unless the CHANGELOG records an equally narrow decision. The two
+version floors of that function (`list_floor` and `keys_floor`) need no exception: they are
+documented to rise at each release
+([Trust](Trust#which-node-verifying-the-trusted-nodes-list)).
+
 ## What the guarantee covers
 
 The **stable public API** is every name in a public module's `__all__`, reached from
@@ -70,7 +82,11 @@ Currently deprecated (removable at the next MAJOR): the verb-last
 `openvc.proof.ecdsa_sd` codec aliases — `cbor_encode`/`cbor_decode`,
 `serialize_base_proof`/`parse_base_proof`,
 `serialize_derived_proof`/`parse_derived_proof` — each warns and forwards to its
-verb-first replacement (`encode_cbor`/`decode_cbor`, `encode_base_proof`/…); and the
+verb-first replacement (`encode_cbor`/`decode_cbor`, `encode_base_proof`/…); the OpenPGP
+key-list lane of `openvc_ebsi.nodes` (deprecated in 1.40.0,
+[#464](https://github.com/luisgf/openvc/issues/464)): the `keys_sig=` and `anchor=`
+arguments of `verify_node_list`, `Anchor` and `EUROPEUM_KEY_LIST_ANCHOR`, replaced by
+`keys_seal=`, `seal_anchors=`, `SealAnchor` and `EUROPEUM_SEAL_ANCHORS`; and the
 EBSI environment name `"pilot"` of `openvc_ebsi.http.for_ebsi` (deprecated in 1.37.0,
 [#325](https://github.com/luisgf/openvc/issues/325)). `for_ebsi("pilot")` warns, names
 `"legacy-pilot"` and builds the identical client; the name is not removed but **changes

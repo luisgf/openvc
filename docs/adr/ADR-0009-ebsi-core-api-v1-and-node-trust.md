@@ -4,7 +4,9 @@
 an ECDSA-only OpenPGP reader; it vendors an anchor, never the list), the ES256K opt-in
 (open question 3) and, on 2026-10-19, the names and compatibility decision (open question 4:
 `pilot` deprecated, `conformance` and `production` kept) are accepted. Open question 1 is
-answered by the first. Open questions 2, 5, 6, 7 and 8 stay open. This ADR ships no code and
+answered by the first. Open question 7 was answered on 2026-12-23, after Europeum replaced its
+key-list key by a qualified electronic seal: the seal certificate is pinned (D9). Open
+questions 2, 5, 6 and 8 stay open. This ADR ships no code and
 changes nothing under `src/`; the ES256K opt-in it accepted was implemented afterwards, as #323
 (v1.37.0), see D8, and the answer to question 4 as #325 (v1.37.0), see "Open questions".
 **Implemented so far:** D1 (the origin allow-list, #318), D4's fetch half (#320), the
@@ -19,8 +21,10 @@ extra reject rules), each listed under "Defaults pending maintainer confirmation
 CHANGELOG. D5 is implemented (#324: `node_client.for_nodes`, `EbsiHttpClient(valid_until=,
 clock=)`, `NodeListExpired`; its acceptance and open question 5 stay with the maintainer), and
 D7's text is written in `wiki/EBSI-Node-Trust.md`, threat-model R12 and the `nodes` /
-`node_client` docstrings.
-**Date:** 2026-10-16 (revised the same day after review: D2, D3, D5 and the measured facts)
+`node_client` docstrings. D9 is implemented in
+[#464](https://github.com/luisgf/openvc/issues/464).
+**Date:** 2026-10-16 (revised the same day after review: D2, D3, D5 and the measured facts);
+2026-12-23 (the qualified seal: a Context section, D9, and the dated notes that point to them)
 **Context owner:** `openvc_ebsi.http`, `openvc_ebsi.versioning` (and
 `openvc_ebsi.nodes`, `openvc_ebsi.node_client`)
 **Milestone:** [Conformance & production readiness](https://github.com/luisgf/openvc/milestone/11)
@@ -70,6 +74,10 @@ leave fetch, refresh and persistence to the consumer, with an optional thin help
 client built from a verified list to its `expires`; add
 `DidRegistryCoreV1` / `TirCoreV1` adapters and a distinct `legacy-pilot` environment, and keep
 the v5 lane until EBSI retires it. Eight open questions need the maintainer.
+
+**Since December 2026 the key list is sealed, not signed with OpenPGP.** The text above and most
+of the Context were written in October and are kept as they were. What changed is in "The
+qualified seal, December 2026", and what was decided about it is D9.
 
 ## Context
 
@@ -220,6 +228,74 @@ issuer-fingerprint subpacket (type 33) and never from the attacker-editable unha
 The parsing and verifying functions measured 142 + 41 lines, uncompressed, with comments and
 diagnostics; a production version of the narrow profile below is estimated at 150 to 250
 lines, plus tests **[inference]**.
+
+### The qualified seal, December 2026
+
+**[measured]** on 2026-12-23 unless marked otherwise. This section replaces the first link of the
+chain described above; the rest of that description still holds.
+
+**What the publisher changed.** `trusted-keys.json` carries Europeum's qualified electronic seal,
+`trusted-keys.p7s`, in place of the OpenPGP signature. `trusted-keys.json.sig` and
+`keylist-key.asc` answer 404, and `seal-cert.pem` is new. The custodians still sign `tnl.json`
+with OpenPGP.
+
+| Document | Published | Facts |
+|---|---|---|
+| key list version 1 | 2026-09-30 | the only one signed with OpenPGP |
+| key list version 2 | 2026-12-14 | the same two custodians, sealed |
+| key list version 3 | 2026-12-15 | a third custodian, `threshold` still 2, sealed |
+| `tnl.json` version 5 | 2026-12-17 | `keysVersion` 3, expires 2027-03-17T13:03:22Z; 23 pilot, 13 preprod and 11 prod nodes (47, none under `*.ebsi.eu`); signed by the two custodians of version 1 |
+
+**It broke openvc 1.39.0 twice, independently.** There was no signature file left to check, and
+the third custodian's key block has two empty lines after its BEGIN line, where the armor reader
+accepted exactly one. Adding the seal alone would have left the list refused. Both failures were
+closed (typed errors, no list returned), and the daily watch has been red since 2026-12-15.
+
+**The seal, exactly.**
+
+| Part | Value |
+|---|---|
+| Container | CMS `SignedData` version 1 (RFC 5652), DER throughout, 2812 bytes |
+| Content | detached: content type id-data, no content |
+| Level | CAdES baseline **B-B** (ETSI EN 319 122-1): no time-stamp and no other unsigned attribute, no revocation data |
+| Signer | one, named by issuer and serial number; one embedded certificate |
+| Algorithms | SHA-256; `rsaEncryption` with NULL parameters, that is RSA PKCS #1 v1.5 (PSS does not verify); a 4096-bit key |
+| Signed attributes | content-type, signing-time (2026-12-15T14:18:28Z), message-digest, S/MIME Capabilities, signing-certificate-v2 (the SHA-256 of the certificate) |
+
+The seal over key list version 2 has the same profile and was made with the same certificate.
+OpenSSL 3.5.9 and 4.1.0 accept both, with and without `-cades`.
+
+**The certificate** (`seal-cert.pem`, and the one inside the seal): subject EUROPEUM BIPO,
+`organizationIdentifier` `VATBE-1011199165`; issuer `GlobalSign GCC E45 Qualified QSCD Signing CA
+2020`; serial `57DB01CBFCAA64EE629D135E`; key usage contentCommitment only; valid from
+2026-10-28T13:18:03Z to **2027-10-29T13:18:03Z**; SHA-256
+`1E753EE0BE8AB9B09C78F5BB21D8277FA7119B6BF53482F61663261783DD5A2D`.
+
+**How the publisher says to check it [doc].** The README pins the certificate: check the seal with
+that certificate as the only trust anchor, then require the signer to be that certificate. It
+says never to download it automatically at runtime, that revocation is not checked, and that
+Europeum will publish a new certificate before this one expires, until which "verification fails
+closed". Europeum's JavaScript library (`@europeum-ebsi/trusted-nodes-list` 1.0.0-rc.3, read, not
+copied) does the same with a *list* of pinned certificates.
+
+**What the fingerprint was checked against.**
+
+- *Europeum's channels agree, with one exception.* The served file, the repository's copy, the
+  hub's guide (2026-12-21), the library's pin and the hash signed inside both seals agree. **The
+  README of the list's repository prints another fingerprint**
+  (`D3CF33FBEF19B1F3825C73457E4573952A39AFF5C434CB4502CA1BC49A7DABD6`, commit `3f71f50b`), which
+  is the SHA-256 of nothing Europeum serves. Every other value it prints for the certificate is
+  right. A mistake in the README is the likely reason **[inference]**; until Europeum corrects
+  or explains it, that README is not evidence for the pin.
+- *Evidence that is not Europeum's.* The EU List of Trusted Lists (sequence 400) leads to the
+  Belgian list (sequence 85), which lists the issuing CA as a granted CA/QC service; that CA's
+  key verifies the certificate, and its CRL of 2026-12-22 does not list the serial number. This
+  is a check by hand on one day, not something the library does.
+
+**The sealed document names no environment and no purpose.** `tnl-test.ebsi.eu`, a test host of the
+publisher, served the same bytes as production. If the same certificate ever seals a key list
+meant for testing, that file will be a valid key list for production too, and only the version
+rules would stand in its way.
 
 ### What `openvc_ebsi` does today
 
@@ -452,6 +528,12 @@ overridable by the consumer: the README announces a change of the root (a qualif
 it is out of band. The ceremony that makes the shipped pin trustworthy is a maintainer
 decision (open question 2).
 
+*Note, 2026-12-23:* the change of root happened, and with it the first rotation. The anchor the
+wheel ships is now the seal certificate (D9), and the floors are 5 for the node list and 3 for the
+key list. The replay they bound is no longer latent. `tnl.json` version 4 has not expired, and its
+two signers are custodians in key list version 3 as well, so for a caller that stored nothing the
+node-list floor is the only thing that refuses it.
+
 **D4 — Fetching and refreshing: a thin, optional helper; persistence stays with the consumer.**
 Two additions to `openvc_ebsi.http`: a bytes-returning GET (the signature files are binary;
 `get_json` would reject them) with the same caps, deadline and host guard, and a helper that
@@ -487,7 +569,8 @@ is cross-node comparison of the trust-critical reads, which is a policy with a c
 requests against a 20 requests/second/IP limit); it belongs to the consumer, with a documented
 helper at most. The chain's real root is the single key-list key: with it, an attacker can
 substitute `trusted-keys.json` (custodians and threshold) and then sign any list; the
-two-custodian threshold only protects against compromise of the custodians.
+two-custodian threshold only protects against compromise of the custodians. (Since December
+2026 that single root is the key of the pinned seal certificate, D9.)
 
 **D8 — ES256K is an explicit opt-in on `VcJwtProofSuite`** (open question 3, decided by the
 maintainer on 2026-10-16; implemented in #323, v1.37.0). The ADR did not decide it, and now
@@ -503,6 +586,52 @@ chain cannot close either way, because the root's DID document carries no verifi
 One suite serves the leaf badge and the chain hops (no new parameter on `verify_ebsi_badge`),
 so an opted-in suite also accepts an `ES256K`-signed leaf badge.
 
+**D9 — The root of the chain is Europeum's seal certificate, pinned whole** (open question 7,
+decided by the maintainer on 2026-12-23; implemented in
+[#464](https://github.com/luisgf/openvc/issues/464)). Three roots were considered:
+
+| Root | In favour | Against | Verdict |
+|---|---|---|---|
+| (a) The issuing CA, plus a required `organizationIdentifier` and the QC statements | survives a renewal by the same CA with no new release | trusts every certificate the CA issues to that identifier, for any purpose; the identifier is then all that separates Europeum from the CA's other customers; a change of CA breaks it; without a revocation check there is no way to stop trusting a lost key | rejected |
+| (b) **The certificate itself** | what the publisher's instructions and its own library do; one key and no path building, so the least code | it expires on 2027-10-29, and every installed version fails closed then unless the successor is pinned | **taken** |
+| (c) A chain to the EU Trusted Lists, through `openvc.trustlist` | qualified status and withdrawal come from the lists | needs the lists (a network or a store) and the `[trustlist]` extra; still needs the identity rule of (a); `openvc.trustlist` does not model the qualifier that tells a service for seals from one for signatures | rejected |
+
+What was built:
+
+- **Several pins, any of which is enough** (`seal_anchors`, 1 to 8 `SealAnchor` certificates; the
+  default is `EUROPEUM_SEAL_ANCHORS`). A successor can therefore ship before the current
+  certificate expires, and a caller can pass its own without waiting for a release.
+- **The whole certificate is pinned**, not a name or a key hash. The copy inside the seal is never
+  read. The certificate's validity period is enforced at the injected `now`: from 300 seconds
+  before its start (the skew the publisher allows for `issued`) until its `notAfter`, strictly.
+- **A pin that protects nothing is refused**: a key that is not RSA of 2048 to 8192 bits, one
+  restricted to RSASSA-PSS, or an exponent that is even or below 3. With an exponent of 1 anyone
+  can make a seal, and `cryptography` 45 to 49, which openvc supports, load such a key.
+- **A CMS reader for exactly the measured profile** (`openvc_ebsi._cms`, private): DER only,
+  SHA-256 and `rsaEncryption` only, one signer, detached. It checks the signature over the signed
+  attributes with the pinned key first, and only then reads them: content-type, message-digest,
+  signing-time and signing-certificate-v2, each required once. A time-stamp or another unsigned
+  attribute is stepped over: it is not signed, so it is not believed.
+- **Not checked, on purpose:** the certification path, revocation, the EU Trusted Lists and the
+  certificate's extensions. The pin replaces them. The consequence to know is that a seal
+  certificate revoked by its CA keeps verifying until a release drops the pin, the caller
+  overrides it, or it expires.
+- **Not `openvc.x5c`.** Its leaf rules are for certificates that sign JOSE objects. A seal
+  certificate asserts contentCommitment and not digitalSignature, and must not pass for one.
+
+**The OpenPGP key-list lane is deprecated, not removed** (the maintainer's second decision of the
+same day). `keys_sig=` works only with an explicit `anchor=`, emits a `DeprecationWarning`, and
+goes at the next MAJOR. There is no default anchor for it any more, and nothing falls back from
+the seal to it: a missing or bad seal is an error. Key list version 1, the only one it can verify,
+is below the default floor, so replaying the October chain takes four deliberate arguments.
+
+**It ships in a MINOR, 1.40.0, as an exception to the versioning policy** (the maintainer's third
+decision of the same day). The policy calls a default that changes a security decision MAJOR, and
+`anchor=` goes from `EUROPEUM_KEY_LIST_ANCHOR` to `None` here. The exception has one reason: the old
+default can no longer verify anything that EBSI serves. The alternative was to keep it, with a
+`DeprecationWarning`, until 2.0.
+The exception is recorded in `wiki/Versioning-and-Deprecation.md`, which keeps the rule itself.
+
 ### Security properties this gives, and does not
 
 | Gives | Does not give |
@@ -511,7 +640,7 @@ so an opted-in suite also accepts an `ES256K`-signed leaf badge.
 | Fail-closed on any malformed, expired, not-yet-valid, rolled-back or under-signed list; a client built from a verified result stops at its `expires` (D5) | Revocation of a node between list versions (bounded by the refresh interval and the 90-day maximum, for clients built by D5; a hand-built allow-list has no bound but its integrator's) |
 | Replay of the list and of the key list bounded by persisted `(version, sha256)` pairs, or by the two shipped floors when nothing is persisted | Protection for a stateless caller beyond the floors (and the optional `max_age`); an honest `last_accepted_*` value (a caller can always pass `None`) |
 | Hosts constrained to ASCII bare origins, one per row, with the environment prefix as a sanity check | Defence against DNS or certificate compromise of one listed host name |
-| Offline and deterministic: `now` is injected, nothing is fetched by the verifier | A defence if the key-list key is compromised or the pin is wrong |
+| Offline and deterministic: `now` is injected, nothing is fetched by the verifier | A defence if the root key is compromised or the pin is wrong (the seal certificate since D9, the key-list key before) |
 | Zero new dependencies; the only bytes parsed before authentication are two small signature files | Anything about EBSI operators' availability or SLA (none published) |
 
 ## Where each design can be attacked
@@ -520,9 +649,15 @@ so an opted-in suite also accepts an `ES256K`-signed leaf badge.
 |---|---|---|---|
 | Allow-list built from the list (C) | Forged list pointing at attacker hosts | Needs the key-list key or, today, both custodian keys; an attacker holding only retired custodian keys must also replay an old `trusted-keys.json` | Signature chain; rollback protection on both versions (persisted pairs, or the two floors) |
 | Same | Stale list replayed to a stateless client | Old nodes trusted until that list's `expires` (at most 90 days) | Persisted pair, shipped list floor, optional `max_age`, strict `expires` |
-| Same | Old `trusted-keys.json` replayed after a custodian rotation | Retired custodian keys (threshold many of them) sign a fresh `tnl.json` with a version above the list floor and a `keysVersion` of their choosing; a stateless caller accepts it. Latent today: only key-list version 1 exists | Key-list floor and persisted key-list pair (D3, D2); `min_threshold` covers only a replayed list with a lower threshold; nothing else bounds it, since neither the key list nor its signature expires |
+| Same | Old `trusted-keys.json` replayed after a custodian rotation | Retired custodian keys (threshold many of them) sign a fresh `tnl.json` with a version above the list floor and a `keysVersion` of their choosing; a stateless caller accepts it. Latent today: only key-list version 1 exists | Key-list floor and persisted key-list pair (D3, D2); `min_threshold` covers only a replayed list with a lower threshold; nothing else bounds it, since neither the key list nor its signature expires. Not latent since December 2026: versions 2 and 3 exist |
 | Same | Compromise of the key-list key | Total: substitute the custodians and threshold, then sign anything | Out of scope for openvc; keep the pin overridable; watch the qualified-seal switch |
-| Same | Custodian threshold of 2 of 2 | One lost custodian key blocks publication; no verifier risk | Publisher problem; noted for the maintainer |
+| Same | Custodian threshold of 2 of 2 | One lost custodian key blocks publication; no verifier risk | Publisher problem; noted for the maintainer (2 of 3 since key list version 3) |
+| Qualified seal (D9) | Compromise of the seal key, or its certificate revoked | Total, as for the key-list key; a revocation is not seen | Out of scope for openvc; `seal_anchors` can be overridden at once, and a release drops the pin |
+| Same | The seal certificate expires (2027-10-29) before its successor is pinned and the key list sealed with it | Every installed version fails closed: `NodeListSealExpired` for the old seal, `NodeListSignatureError` for one by a certificate it does not pin | Several pins at once, `seal_anchors`, and a watch that turns red 45 days before the pin that made the served seal expires |
+| Same | The same certificate seals a key list meant for something else (a test list) | It is a valid key list here: the document names no environment and no purpose | Only the version rules; to watch |
+| Same | A seal made by another customer of the same CA | Refused: the pin is the certificate, not its issuer | The reason (a) was rejected in D9 |
+| Same | Edited unsigned parts of the seal (the embedded certificate, unsigned attributes) | Nothing changes: they are never read | The signature is checked with the pinned key |
+| Same | The sealer signs, *without* signed attributes, a file that an attacker chose: the encoded attributes of another key list | That signature reads as a seal over the other key list | Nothing in the format tells the two apart (RFC 5652 section 5.4). CAdES requires the signed attributes, so it takes a sealer that breaks it; pinned by a test as a known limit |
 | Pattern allow-list (E) | Any registrable domain shaped `api.ebsi.<x>` | Fully attacker-controlled "node" | Rejected |
 | Node set across environments | A pilot or preprod host in a prod allow-list, or the reverse | A host that is not a prod node answers prod resolutions; the environments are different ledgers | One environment per result and per client (D2, D5); the list's prefix check stops a node posing as another environment *inside* the list |
 | Redirects | A node 30x-ing to another host | Followed only if the client follows; it does not | `follow_redirects=False` stays; a 3xx is a node failure |
@@ -594,7 +729,9 @@ Golden fixtures are the drift alarm (invariant 6); the data to record exists now
   `trusted-keys.json.sig`, `keylist-key.asc` as served on 2026-10-16 (public artifacts), plus
   derived negative vectors (tampered, single signature, wrong key, duplicate signer, appended
   byte). **Trap:** this list expires 2027-01-04; every test must inject a fixed clock inside its
-  window or the suite goes red that day.
+  window or the suite goes red that day. *Recorded again on 2026-12-23*, with the seal and its
+  certificate; the October chain and the sealed key list version 2 stay as real replay vectors
+  (`tests/fixtures/ebsi/tnl/README.md`).
 - **Shape and synthetic chain.** Nodes are `{url, country, organisation}` objects; the served
   list, not the hub loader's string-typed expectation, is the fixture. Rollback, floors,
   `max_age`, `min_threshold` and the expiry-bound client need a **synthetic chain**, with
@@ -627,7 +764,12 @@ Golden fixtures are the drift alarm (invariant 6); the data to record exists now
   change), and from then on a shipped anchor cannot verify a new `trusted-keys.json`, so every
   strict client fails closed until it upgrades or the consumer overrides the anchor (D3, open
   question 7). A floor that falls behind only weakens a stateless caller's replay bound; one
-  set above a version EBSI really published is an outage.
+  set above a version EBSI really published is an outage. *It happened in December 2026*, and the
+  shipped root now does run on a clock: the seal certificate expires on 2027-10-29 (D9). Pinning
+  the successor before then is a release, not a test-only change.
+- A second small hand-written reader, for the CMS seal, is security-relevant code of ours to
+  maintain (D9). It is smaller than the OpenPGP one and reads one fixed profile, so another
+  signature algorithm, digest or container from Europeum is a typed refusal and a code change.
 - Consumers who ignore the persistence arguments get replay protection only up to the floors
   (and `max_age`, if set); the signature makes that choice visible, but cannot make them pass
   the right value, since `None` is always available.
@@ -648,13 +790,28 @@ Golden fixtures are the drift alarm (invariant 6); the data to record exists now
   readers, a prod announcement that changes the 20 requests/second limit, and a working
   certificate for `api.ebsi.eu` (it would bear on the `production` row, which open question 4
   kept as it was).
-- **2027-01-04:** the current `tnl.json` expires. Expect a new version before then; if none
-  appears, every strict client fails closed. A CI job should warn at 14 days.
+- **2027-03-17:** `tnl.json` version 5 expires (version 4, which was to expire on 2027-01-04, was
+  replaced on 2026-12-17). Expect a new version before then; if none appears, every strict client
+  fails closed. The daily watch warns at 14 days.
+- **2027-10-29T13:18:03Z:** the pinned seal certificate expires (D9). Europeum says it will publish
+  the next one before then. The daily watch turns red as soon as the served `seal-cert.pem` is not a
+  shipped pin, and in any case 45 days before the pin that made the served seal expires
+  (2027-09-14). The work is to check the new certificate out of band, pin it **next to** the current
+  one, release early enough for users to upgrade, and see the key list sealed again with it: a
+  successor that is only pinned does not stop the old seal from expiring.
+- **The fingerprint in the README of the list's repository**, which matches no certificate
+  Europeum serves (Context). If it is corrected, note it here; if Europeum serves a certificate
+  with *that* fingerprint, find out why before pinning anything.
+- **`tnl-test.ebsi.eu`:** it served production's files on 2026-12-23. If it starts to serve a key
+  list of its own sealed with the same certificate, D9's test-list row stops being theoretical.
 - **hub.ebsi.eu changelog** (<https://hub.ebsi.eu/api/changelog>) for Core API v1 amendments, a
   legacy retirement date, and anything touching DID Registry content negotiation.
 - **TNL repository and `trusted-keys.json`:** a new `version` (raise the key-list floor at each
-  rotation), a change of threshold or custodians, and the switch from the key-list key to a
-  qualified seal (the README says only its Steps 1 and 3 change).
+  rotation), a change of threshold or custodians, and a change in the seal's profile. Until the
+  reader learns it, it refuses other seals that are valid CMS: another digest or signature
+  algorithm, two signers (one way to overlap two certificates), a signer named by key identifier,
+  or revocation data and archive time-stamps added later (CAdES B-LT and B-LTA). The switch from
+  the key-list key to the seal happened in December 2026.
 - **The hub's `website/scripts/tnl.mjs`:** it types environment items as strings while the
   README and the live list use objects (last commits 2026-10-01 against 2026-10-06). One of
   them will change; the verifier follows the README schema and the served bytes, and the
@@ -671,6 +828,11 @@ Golden fixtures are the drift alarm (invariant 6); the data to record exists now
    the served file, but all three are Europeum's. An out-of-band confirmation from
    Europeum, for example from the EBSI Support Office address in the OpenAPI contact block,
    would be stronger.
+   *Note, 2026-12-23:* the question now applies to the seal certificate, and it stays open. The
+   evidence is better than it was for the key-list key: a qualified CA that the EU Trusted Lists
+   name issued the certificate to Europeum's identifier, and neither the CA nor the lists are
+   Europeum's channels. It is also less tidy: one of Europeum's own pages prints a fingerprint
+   that matches nothing (Context, "The qualified seal"). A word from Europeum would settle both.
 3. **ES256K (RFC 8812) in the JOSE allow-list.** Options: admit it behind an explicit opt-in on
    `VcJwtProofSuite`, as ML-DSA is; or keep it out and document that recursive trust is
    unavailable on Core v1. It is a `CLAUDE.md` invariant ("do not widen it casually"), `cryptography`
@@ -711,6 +873,12 @@ Golden fixtures are the drift alarm (invariant 6); the data to record exists now
    threshold of 1 then fails closed until the caller lowers it) or stays unset.
 7. **The qualified-seal switch.** Stay out until Europeum publishes the signature format, or
    design the anchor interface now so it can take a second kind of root?
+   **Answered.** The library stayed out, Europeum made the switch in December 2026, and the
+   maintainer decided on 2026-12-23: *(1)* the root is the seal certificate itself, pinned, with
+   several pins allowed at once; *(2)* a key list signed with OpenPGP is accepted only with an
+   explicit anchor, and that lane is deprecated until the next MAJOR; *(3)* the change ships in a
+   MINOR, 1.40.0, as an exception to the versioning policy. The options and the reasons are in
+   D9. Implemented in [#464](https://github.com/luisgf/openvc/issues/464).
 8. **Scope of the live smoke.** Add Core v1 preprod and TNL verification to the weekly workflow
    now, or after the prod launch? (Preprod is public, read-only and holds 244 issuers; the TNL
    pilot nodes hold almost nothing.) #347 added both now, as a default pending confirmation.
@@ -747,6 +915,8 @@ Titles with one line each; filed as #316 to #326 on 2026-10-16 and shipped in 1.
   line stays true until then.
 - `feat(ebsi): disable the cookie jar on the pooled client` (#317) — sticky-routing cookies are
   state the client does not need.
+- `bug(ebsi): the Trusted Nodes List verifier fails on production since the qualified seal`
+  ([#464](https://github.com/luisgf/openvc/issues/464), filed 2026-12-23) — D9.
 
 ## Appendix — what was called, and how to reproduce
 
@@ -807,6 +977,19 @@ done
 gpg --show-keys --with-fingerprint keylist-key.asc     # expect ACCC 82E5 FC89 02F1 1492  9481 747C B65C FB75 74F9
 ```
 
+*Since December 2026* two of those five files answer 404. The chain of today, and an independent
+check of its seal with OpenSSL 3 or later (`/usr/bin/openssl` on macOS is LibreSSL and cannot do
+it); `seal-cert.pem` must be the certificate you pinned, not the copy you have just downloaded:
+
+```bash
+for f in tnl.json tnl.json.sig trusted-keys.json trusted-keys.p7s seal-cert.pem; do
+  curl -fsS --proto =https -o "$f" "https://tnl.ebsi.eu/$f"
+done
+openssl x509 -in seal-cert.pem -noout -fingerprint -sha256     # compare it with your pin
+openssl cms -verify -binary -cades -inform DER -in trusted-keys.p7s -content trusted-keys.json \
+  -CAfile seal-cert.pem -partial_chain -purpose any -out /dev/null
+```
+
 Re-run the structural probe by parsing the packet framing (RFC 4880 section 4.2) of the two
 `.sig` files and the armored blocks in `trusted-keys.json`, and the verification with
 `cryptography.hazmat.primitives.asymmetric.ec` on the SEC1 point; expect two custodian
@@ -817,6 +1000,15 @@ The expiry-signal claim (no key-expiration or signature-expiration subpacket) ca
 with the same framing parser: list the hashed subpacket types of every signature packet,
 including each key block's self-signatures and binding signatures. The hashed types present are 2, 11,
 20, 21, 22, 23, 27, 30, 33 and 34; types 3 and 9 do not occur.
+
+### The seal round (2026-12-23)
+
+Plain GET requests, https with verification on, no redirects followed, no credentials: the index and
+seven files of `tnl.ebsi.eu` (five answered 200; `trusted-keys.json.sig` and `keylist-key.asc`
+answered 404), the same files on `tnl-test.ebsi.eu`, eight requests to record the response headers
+through `for_tnl()`, and the runs of the live tests. The publisher's repositories were read through
+the public GitLab API. For the check of the pin, the EU List of Trusted Lists, the Belgian list and
+the issuing CA's CRL were fetched from their published addresses. All of it was treated as data.
 
 ### Recording round for #321 (2026-10-16)
 

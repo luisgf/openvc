@@ -65,9 +65,9 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 from openvc_ebsi.errors import NodeListSignatureError, OpenPgpError
 
 # ---- bounds (every one is a fail-closed cap; the live chain is far under each) ----------
-MAX_SIGNATURE_FILE_BYTES = 4096      # a .sig file; the live ones are 266 and 147 bytes
-MAX_ARMOR_CHARS = 12288              # one armored key block; the live ones are 1030 / 498
-MAX_KEY_BLOCK_BYTES = 8192           # the same block once dearmored; live: 700 / 309 / 790
+MAX_SIGNATURE_FILE_BYTES = 4096      # a .sig file; the live one is 266 bytes
+MAX_ARMOR_CHARS = 12288              # one armored key block; live: 1030, 498 and 487
+MAX_KEY_BLOCK_BYTES = 8192           # the same block once dearmored; live: 700, 309 and 300
 MAX_PACKETS = 32                     # packets in one file or block
 MAX_SUBPACKETS = 64                  # subpackets in one area
 MAX_ARMOR_LINE = 76                  # the armor line length RFC-era writers stop at; live: 64
@@ -445,9 +445,10 @@ def crc24(data: bytes) -> int:
 
 def dearmor(text: str) -> bytes:
     """The bytes inside one ASCII-armored public key block, in the one shape the recorded
-    blocks have: the exact BEGIN line, an empty line (no armor headers), base64 lines with
-    padding only on the last, an optional ``=XXXX`` CRC-24 line (verified when present),
-    the exact END line and at most one final newline. LF only; anything else is refused."""
+    blocks have: the exact BEGIN line, one or more empty lines (no armor headers; a custodian
+    block of key list version 3 has two), base64 lines with padding only on the last, an
+    optional ``=XXXX`` CRC-24 line (verified when present), the exact END line and at most one
+    final newline. LF only; anything else, an empty line further down included, is refused."""
     if type(text) is not str:
         raise _fail("armor must be text")
     if len(text) > MAX_ARMOR_CHARS:
@@ -459,8 +460,11 @@ def dearmor(text: str) -> bytes:
         lines.pop()
     if len(lines) < 4 or lines[0] != _ARMOR_BEGIN or lines[1] != "" or lines[-1] != _ARMOR_END:
         raise _fail("not an armored public key block in the accepted shape")
-    body = lines[2:-1]
-    crc_line = body.pop() if body[-1].startswith("=") else None
+    first = 2
+    while lines[first] == "":            # further empty lines; the END line stops the walk
+        first += 1
+    body = lines[first:-1]
+    crc_line = body.pop() if body and body[-1].startswith("=") else None
     if not body:
         raise _fail("an armored block with no data")
     for i, line in enumerate(body):

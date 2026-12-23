@@ -11,16 +11,26 @@ Three lanes, one workflow, never on a pull request:
     and require the two parsed results to agree. The alarm for the Core v1 shapes and the
     per-node hosts that the golden fixtures pin offline. It reads no error response, so it
     does not watch the Problem Details ``type``: only the golden fixtures pin that.
-  * ``tnl-watch`` — ``test_live_tnl_watch``: verify the live list chain with the SHIPPED anchor
-    and floors, a real clock and no stored state (the stateless caller of ADR-0009 D2), then
-    turn red for each of: the list is within ``OPENVC_TNL_WARN_DAYS`` (default 14) of its
-    ``expires``; ``tnl.json``'s ``version`` is not ``LAST_SEEN_TNL_VERSION``;
-    ``trusted-keys.json``'s ``version`` is not ``LAST_SEEN_KEYS_VERSION``; the served
-    ``keylist-key.asc`` is not the recorded file.
+  * ``tnl-watch`` — ``test_live_tnl_watch``: verify the live list chain, for each environment,
+    with the SHIPPED seal pins and floors, a real clock and no stored state (the stateless
+    caller of ADR-0009 D2), then turn red for each of: the list is within
+    ``OPENVC_TNL_WARN_DAYS`` (default 14) of its ``expires``; ``tnl.json``'s ``version`` is not
+    ``LAST_SEEN_TNL_VERSION``; ``trusted-keys.json``'s ``version`` is not
+    ``LAST_SEEN_KEYS_VERSION``; the served ``seal-cert.pem`` is not a shipped pin (Europeum may
+    have published the successor); the pin that made the served seal is within
+    ``PIN_WARN_DAYS`` of its own expiry.
 
-The job names say the cause. The verifier's own errors are never caught here: a signature
-error with the shipped anchor is anchor drift, ``NodeListRollback`` is a shipped floor above
-the live version (an outage by ADR-0009 D3), ``NodeListExpired`` is an expired list.
+The job names say the cause. An error of the verifier always turns a job red: a signature error
+with the shipped pins is a seal made with another certificate, ``NodeListSealExpired`` is a pin
+nobody replaced in time, ``NodeListRollback`` is a shipped floor above the live version (an
+outage by ADR-0009 D3) and ``NodeListExpired`` an expired list. The watch reports it as
+``REFUSED``, next to the fingerprint of the served certificate, because a new certificate is the
+likeliest cause. A 404 on a file of the list means EBSI changed how it publishes it (as it did in
+December 2026).
+
+What the watch does NOT see: a file rewritten under the same version (a caller that stored the
+accepted pair gets ``NodeListRollback``), and a pin that is merged but not released, because the
+workflow installs the checkout and not the published package.
 
 OFFLINE (always run, no socket: an autouse fixture refuses one): the pure functions
 (``tnl_watch_findings``, ``parse_warn_days``, ``select_nodes``, ``diff_observations``, the
@@ -36,7 +46,7 @@ workflow selects a live test with ``-k live_core_v1`` or ``-k live_tnl_watch``, 
 test name below contains either string (a test pins that).
 
 Bumping ``LAST_SEEN_*``: they are what the live lists were when this file was last touched
-(measured 2026-10-19). A red ``LIST_VERSION`` or ``KEYS_VERSION`` means EBSI published a new
+(measured 2026-12-23). A red ``LIST_VERSION`` or ``KEYS_VERSION`` means EBSI published a new
 list: bump the constant in a test-only PR, re-record ``tests/fixtures/ebsi/tnl/`` by hand, and
 raise ``LIST_VERSION_FLOOR`` / ``KEYS_VERSION_FLOOR`` at the next release only if the shipped
 code should enforce the new minimum, and never above a version EBSI has published.
@@ -48,7 +58,6 @@ from __future__ import annotations
 import ast
 import contextlib
 import dataclasses
-import hashlib
 import inspect
 import json
 import logging
@@ -56,6 +65,7 @@ import os
 import re
 import socket
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -63,13 +73,24 @@ from typing import Any, Callable, Iterator, Sequence
 from urllib.parse import urlsplit
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 
 httpx = pytest.importorskip("httpx")
 
 from openvc import _json  # noqa: E402
 from openvc.did.base import DidResolutionError  # noqa: E402
 from openvc.proof.vc_jwt import VcJwtProofSuite  # noqa: E402
-from openvc_ebsi.errors import EbsiError, NodeListExpired  # noqa: E402
+from openvc_ebsi import _cms  # noqa: E402
+from openvc_ebsi.errors import (  # noqa: E402
+    EbsiError,
+    NodeListConfigError,
+    NodeListEnvironmentMissing,
+    NodeListError,
+    NodeListExpired,
+)
 from openvc_ebsi.http import (  # noqa: E402
     TNL_HOST,
     EbsiHttpClient,
@@ -83,12 +104,12 @@ from openvc_ebsi.http import (  # noqa: E402
 )
 from openvc_ebsi.models import IssuerRecord  # noqa: E402
 from openvc_ebsi.nodes import (  # noqa: E402
-    EUROPEUM_KEY_LIST_ANCHOR,
+    EUROPEUM_SEAL_ANCHORS,
     KEYS_VERSION_FLOOR,
     LIST_VERSION_FLOOR,
     Accepted,
-    Anchor,
     Node,
+    SealAnchor,
     VerifiedNodeList,
     verify_node_list,
 )
@@ -106,29 +127,30 @@ CORE_FIXTURES = HERE / "fixtures" / "ebsi" / "core-v1"
 # What the live lists were when this file was last touched (decision 2 of #326)
 # --------------------------------------------------------------------------- #
 
-#: ``tnl.json`` ``version``, measured 2026-10-19 (the recorded fixture is version 4).
-LAST_SEEN_TNL_VERSION = 4
-#: ``trusted-keys.json`` ``version`` (not ``tnl.json``'s ``keysVersion``), measured 2026-10-19.
-LAST_SEEN_KEYS_VERSION = 1
+#: ``tnl.json`` ``version``, measured 2026-12-23 (the recorded fixture is version 5).
+LAST_SEEN_TNL_VERSION = 5
+#: ``trusted-keys.json`` ``version`` (not ``tnl.json``'s ``keysVersion``), measured 2026-12-23.
+LAST_SEEN_KEYS_VERSION = 3
 
 DEFAULT_WARN_DAYS = 14
 MAX_WARN_DAYS = 400
 #: ADR "Fixtures plan": the preprod RootTAO, a DID document with a secp256k1 and a P-256 key.
 DEFAULT_CORE_DID = "did:ebsi:zmaEptEHQRAmkJnFV6ki3io"
-KEYLIST_KEY_URL = f"https://{TNL_HOST}/keylist-key.asc"
-KEYLIST_KEY_MAX_BYTES = 8 * 1024        # the file is 1152 bytes; a test-side bound
+SEAL_CERTIFICATE_URL = f"https://{TNL_HOST}/seal-cert.pem"
+SEAL_CERTIFICATE_MAX_BYTES = 16 * 1024  # the file is 2232 bytes; a test-side bound
+#: The verifier refuses the key list from the instant the pin that made its seal expires, so
+#: before that the successor has to be published, checked, released and installed, AND the key
+#: list sealed again with it.
+PIN_WARN_DAYS = 45
+ENVIRONMENTS = ("pilot", "preprod", "prod")
 WANT_NODES = 2
 
 needs_live = pytest.mark.skipif(
     os.getenv("OPENVC_EBSI_LIVE") != "1", reason="live EBSI test is opt-in")
 
 
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-#: The recorded ``keylist-key.asc`` of #319 (its digest is pinned in test_ebsi_tnl_golden.py).
-RECORDED_KEYLIST_KEY_SHA256 = _sha256((TNL_FIXTURES / "keylist-key.asc").read_bytes())
+#: The shipped pins: certificate SHA-256 to the end of its validity period.
+SHIPPED_PINS = {anchor.sha256: anchor.not_after for anchor in EUROPEUM_SEAL_ANCHORS}
 
 
 # --------------------------------------------------------------------------- #
@@ -143,6 +165,14 @@ class Finding:
 
     def __str__(self) -> str:
         return f"{self.code}: {self.action}"
+
+
+@dataclass(frozen=True)
+class ServedCertificate:
+    """What the served ``seal-cert.pem`` holds: the SHA-256 of its one certificate or, when
+    there is nothing to compare with the pins, ``None`` and why."""
+    sha256: str | None
+    problem: str = ""
 
 
 def _check_warn_days(value: object) -> int:
@@ -181,27 +211,72 @@ def _check_instant(value: object, what: str) -> datetime:
     return value
 
 
+def _check_pins(value: object) -> dict[str, datetime]:
+    if not isinstance(value, Mapping) or not value:
+        raise ValueError(f"pins must map at least one digest to its expiry, not {value!r:.40}")
+    return {_check_digest(digest, "a pin"): _check_instant(until, "a pin's expiry")
+            for digest, until in value.items()}
+
+
+def _check_served(value: object) -> ServedCertificate:
+    if not isinstance(value, ServedCertificate) or (value.sha256 is None) != bool(value.problem):
+        raise ValueError(f"served must hold a digest or a problem, not {value!r:.80}")
+    if value.sha256 is not None:
+        _check_digest(value.sha256, "served.sha256")
+    return value
+
+
+def _time_left(until: datetime, now: datetime) -> str:
+    left = until - now
+    return ("already expired" if left <= timedelta(0)
+            else f"{left.days} d {left.seconds // 3600} h away")
+
+
+def certificate_findings(
+        served: ServedCertificate, pins: Mapping[str, datetime]) -> list[Finding]:
+    """``SEAL_CERTIFICATE`` when the served ``seal-cert.pem`` is not a shipped pin. A function of
+    its own because it is what can still be said about a list the verifier refused."""
+    served, shipped = _check_served(served), _check_pins(pins)
+    if served.sha256 is None:
+        return [Finding("SEAL_CERTIFICATE", (
+            f"the served seal-cert.pem {served.problem}, so it cannot be compared with the "
+            "shipped pins: look at it by hand"))]
+    if served.sha256 in shipped:
+        return []
+    return [Finding("SEAL_CERTIFICATE", (
+        f"the served seal-cert.pem is sha256 {served.sha256}, and no shipped pin: Europeum may "
+        "have published the successor of its seal certificate. A pin is never taken from the "
+        "network: check the fingerprint out of band (ADR-0009 open question 2), add the "
+        "certificate to EUROPEUM_SEAL_ANCHORS next to the current one, and release"))]
+
+
 def tnl_watch_findings(
     *,
     now: datetime,
     expires: datetime,
     list_version: int,
     keys_version: int,
-    keylist_key_sha256: str,
+    served: ServedCertificate,
+    seal_pin: str,
+    pins: Mapping[str, datetime],
     warn_days: int,
     last_seen_list: int,
     last_seen_keys: int,
-    recorded_keylist_key_sha256: str,
 ) -> list[Finding]:
-    """Every reason to be red, in a fixed order: ``EXPIRING``, ``LIST_VERSION``,
-    ``KEYS_VERSION``, ``ANCHOR_FILE``. Empty when the watch is green.
+    """Every reason to be red about a list the verifier accepted, in a fixed order:
+    ``EXPIRING``, ``LIST_VERSION``, ``KEYS_VERSION``, ``SEAL_CERTIFICATE``, ``PIN_EXPIRING``.
+    Empty when the watch is green.
 
     ``expires - now <= warn_days`` days is ``EXPIRING``, an expired list included.
     ``list_version`` is ``tnl.json``'s ``version``; ``keys_version`` is
-    ``trusted-keys.json``'s OWN ``version`` (the rotation signal the key-list key signs), never
+    ``trusted-keys.json``'s OWN ``version`` (the rotation signal the seal covers), never
     ``tnl.json``'s ``keysVersion``. A version that differs in either direction is a finding:
-    higher means EBSI reissued, lower means a rollback or a stale mirror. Bad arguments
-    (a ``bool`` or ``str`` ``warn_days``, an out-of-range one, a naive datetime, ...) raise
+    higher means EBSI reissued, lower means a rollback or a stale mirror.
+    ``served`` is the served ``seal-cert.pem`` and ``pins`` the shipped certificates with their
+    expiry (:func:`certificate_findings`). ``seal_pin`` is the one that made the served SEAL:
+    ``PIN_WARN_DAYS`` before IT expires is ``PIN_EXPIRING``, whatever else is pinned, because the
+    verifier refuses the key list from then on until Europeum seals it again. Bad arguments (a
+    ``bool`` or ``str`` ``warn_days``, an out-of-range one, a naive datetime, ...) raise
     ``ValueError`` rather than compare wrongly: a watch that cannot be trusted is worse than
     none."""
     days = _check_warn_days(warn_days)
@@ -211,18 +286,16 @@ def tnl_watch_findings(
     live_keys = _check_version(keys_version, "keys_version")
     seen_list = _check_version(last_seen_list, "last_seen_list")
     seen_keys = _check_version(last_seen_keys, "last_seen_keys")
-    served = _check_digest(keylist_key_sha256, "keylist_key_sha256")
-    recorded = _check_digest(recorded_keylist_key_sha256, "recorded_keylist_key_sha256")
+    shipped = _check_pins(pins)
+    if _check_digest(seal_pin, "seal_pin") not in shipped:
+        raise ValueError(f"seal_pin is not one of the pins: {seal_pin}")
 
     findings: list[Finding] = []
-    remaining = expires - now
-    if remaining <= timedelta(days=days):
-        left = ("already expired" if remaining <= timedelta(0)
-                else f"{remaining.days} d {remaining.seconds // 3600} h away")
+    if expires - now <= timedelta(days=days):
         findings.append(Finding("EXPIRING", (
-            f"the node list expires {_instant_text(expires)} ({left}; warning at {days} d): "
-            "look for a reissue on https://tnl.ebsi.eu; if none appears every strict client "
-            "fails closed at that instant (ADR-0009 D5)")))
+            f"the node list expires {_instant_text(expires)} ({_time_left(expires, now)}; "
+            f"warning at {days} d): look for a reissue on https://tnl.ebsi.eu; if none appears "
+            "every strict client fails closed at that instant (ADR-0009 D5)")))
     if live_list != seen_list:
         findings.append(Finding("LIST_VERSION", (
             f"tnl.json is version {live_list}, last seen {seen_list}: bump "
@@ -235,12 +308,18 @@ def tnl_watch_findings(
             "or the threshold may have changed; bump LAST_SEEN_KEYS_VERSION in "
             "tests/test_ebsi_live.py, re-record the fixtures, and raise KEYS_VERSION_FLOOR at "
             "the next release only if it should enforce the new minimum")))
-    if served != recorded:
-        findings.append(Finding("ANCHOR_FILE", (
-            f"the served keylist-key.asc is sha256 {served}, the recorded one is {recorded}: "
-            "the anchor is never refreshed from the network, and a change may be the switch to "
-            "a qualified seal (ADR-0009 open question 7); compare the fingerprint with "
-            "Europeum's published one, the maintainer decides")))
+    findings += certificate_findings(served, shipped)
+    until = shipped[seal_pin]
+    if until - now <= timedelta(days=PIN_WARN_DAYS):
+        remedy = (
+            "a pin that lasts longer is shipped already, so what is missing is a new seal: ask "
+            "Europeum to seal the key list with it" if max(shipped.values()) > until else
+            "pin the successor and release, or ask Europeum for it if seal-cert.pem still shows "
+            "the old certificate")
+        findings.append(Finding("PIN_EXPIRING", (
+            f"the pin that made the served seal expires {_instant_text(until)} "
+            f"({_time_left(until, now)}; warning at {PIN_WARN_DAYS} d): the verifier refuses the "
+            f"key list from that instant on; {remedy}")))
     return findings
 
 
@@ -515,34 +594,57 @@ def _cell(value: object) -> str:
     return "(not shown)"
 
 
+def _served_text(served: ServedCertificate) -> str:
+    if served.sha256 in SHIPPED_PINS:
+        return "a shipped pin"
+    return f"NOT a shipped pin ({_cell(served.sha256 or served.problem)})"
+
+
+def _tnl_page(rows: Sequence[tuple[str, str]], findings: Sequence[Finding]) -> str:
+    lines = ["### TNL watch", "", "| | |", "|---|---|"]
+    lines += [f"| {label} | {value} |" for label, value in rows]
+    lines += ["", "**Findings:** none" if not findings else "**Findings:**", ""]
+    lines += [f"- `{_cell(finding.code)}`" for finding in findings]
+    return "\n".join(lines) + "\n"
+
+
 def render_tnl_summary(
-    *, result: VerifiedNodeList, now: datetime, threshold: int, warn_days: int,
-    keylist_key_sha256: str, requests: Counter[str], findings: Sequence[Finding],
+    *, result: VerifiedNodeList, now: datetime, nodes: Mapping[str, int], threshold: int,
+    warn_days: int, served: ServedCertificate, seal_pin: str, requests: Counter[str],
+    findings: Sequence[Finding],
 ) -> str:
     left = result.expires - now
     days_left = left.days if left >= timedelta(0) else "expired"
-    served = "the recorded file" if keylist_key_sha256 == RECORDED_KEYLIST_KEY_SHA256 \
-        else "NOT the recorded file"
-    rows = [
+    return _tnl_page([
         ("tnl.json version", f"{_cell(result.version)} (last seen {_cell(LAST_SEEN_TNL_VERSION)};"
                              f" shipped floor {_cell(LIST_VERSION_FLOOR)}, lag"
                              f" {_cell(LAST_SEEN_TNL_VERSION - LIST_VERSION_FLOOR)})"),
         ("issued", _cell(result.issued)),
         ("expires", _cell(result.expires)),
         ("days left", f"{_cell(days_left)} (warning at {_cell(warn_days)})"),
+        ("nodes", ", ".join(f"{_cell(name)} {_cell(count)}" for name, count in nodes.items())),
         ("trusted-keys.json version",
          f"{_cell(result.accepted_keys.version)} (last seen {_cell(LAST_SEEN_KEYS_VERSION)};"
          f" shipped floor {_cell(KEYS_VERSION_FLOOR)}, lag"
          f" {_cell(LAST_SEEN_KEYS_VERSION - KEYS_VERSION_FLOOR)})"),
         ("custodian threshold", _cell(threshold)),
-        ("keylist-key.asc", served),
+        ("seal-cert.pem", _served_text(served)),
+        ("the pin that made the seal expires", _cell(SHIPPED_PINS[seal_pin])),
         ("requests", _requests_text(requests)),
-    ]
-    lines = ["### TNL watch", "", "| | |", "|---|---|"]
-    lines += [f"| {label} | {value} |" for label, value in rows]
-    lines += ["", "**Findings:** none" if not findings else "**Findings:**", ""]
-    lines += [f"- `{_cell(finding.code)}`" for finding in findings]
-    return "\n".join(lines) + "\n"
+    ], findings)
+
+
+def render_refused_summary(
+    *, error: NodeListError, served: ServedCertificate, requests: Counter[str],
+    findings: Sequence[Finding],
+) -> str:
+    """The page for a list the verifier refused: nothing of the list, whose bytes are not
+    authenticated, only the class of the error and the served certificate."""
+    return _tnl_page([
+        ("the list was refused", _cell(type(error).__name__)),
+        ("seal-cert.pem", _served_text(served)),
+        ("requests", _requests_text(requests)),
+    ], findings)
 
 
 def render_core_summary(
@@ -593,42 +695,74 @@ def write_step_summary(markdown: str) -> None:
 
 @dataclass(frozen=True)
 class Chain:
-    """The five files of ``https://tnl.ebsi.eu/``, exactly as served. UNTRUSTED until
-    :func:`verify_chain` accepts them. ``keylist_key`` is never given to the verifier (the
-    anchor is the shipped one); it is only hashed, against the recorded file."""
+    """The four files of the list, exactly as ``https://tnl.ebsi.eu/`` served them. UNTRUSTED
+    until :func:`verify_chain` accepts them."""
     tnl: bytes
     tnl_sig: bytes
     keys: bytes
-    keys_sig: bytes
-    keylist_key: bytes
+    keys_seal: bytes
 
 
 def verify_chain(chain: Chain, *, now: datetime, environment: str = "preprod") -> VerifiedNodeList:
-    """The stateless caller of ADR-0009 D2: the shipped anchor and floors, the real *now*,
-    no ``last_accepted_*`` and no ``max_age``. Its errors are never caught by the tests."""
+    """The stateless caller of ADR-0009 D2: the shipped pins and floors, the real *now*, no
+    ``last_accepted_*`` and no ``max_age``."""
     return verify_node_list(
-        tnl=chain.tnl, tnl_sig=chain.tnl_sig, keys=chain.keys, keys_sig=chain.keys_sig,
+        tnl=chain.tnl, tnl_sig=chain.tnl_sig, keys=chain.keys, keys_seal=chain.keys_seal,
         environment=environment, now=now, last_accepted_list=None, last_accepted_keys=None)
 
 
+def sealing_pin(chain: Chain) -> str:
+    """The SHA-256 of the shipped pin that made the served seal, found as the verifier finds it:
+    by the issuer and serial number the seal names. Only for a chain the verifier ACCEPTED."""
+    signer = _cms.read_seal(chain.keys_seal).signer
+    return next(anchor.sha256 for anchor in EUROPEUM_SEAL_ANCHORS
+                if _cms.read_certificate(anchor.certificate).signer == signer)
+
+
+def _fixture(name: str) -> bytes:
+    return (TNL_FIXTURES / name).read_bytes()
+
+
 def fixture_chain() -> Chain:
-    def read(name: str) -> bytes:
-        return (TNL_FIXTURES / name).read_bytes()
-    return Chain(read("tnl.json"), read("tnl.json.sig"), read("trusted-keys.json"),
-                 read("trusted-keys.json.sig"), read("keylist-key.asc"))
+    return Chain(_fixture("tnl.json"), _fixture("tnl.json.sig"), _fixture("trusted-keys.json"),
+                 _fixture("trusted-keys.p7s"))
 
 
 def fetch_chain() -> tuple[Chain, Counter[str]]:
-    """Five GETs to ``tnl.ebsi.eu`` and nowhere else (never the node set, ADR-0009 D4),
-    through the shipped client: redirects off, a 200 or an error, the default User-Agent, the
-    per-file caps. Returns the bytes with the number of responses counted."""
+    """Four GETs to ``tnl.ebsi.eu`` and nowhere else (never the node set, ADR-0009 D4),
+    through the shipped client: redirects off, a 200 or an error that names the file, the
+    default User-Agent, the per-file caps. Returns the bytes with the number of responses
+    counted."""
     with count_requests([TNL_HOST]) as counts, for_tnl() as client:
         files = get_tnl_files(client)
-        key = client.get_bytes(KEYLIST_KEY_URL, max_bytes=KEYLIST_KEY_MAX_BYTES).body
     bodies = {name: response.body for name, response in files.items()}
-    assert key is not None and all(body is not None for body in bodies.values())
+    assert all(body is not None for body in bodies.values())
     return Chain(bodies["tnl.json"], bodies["tnl.json.sig"],  # type: ignore[arg-type]
-                 bodies["trusted-keys.json"], bodies["trusted-keys.json.sig"], key), counts
+                 bodies["trusted-keys.json"], bodies["trusted-keys.p7s"]), counts
+
+
+def read_served_certificate(body: bytes) -> ServedCertificate:
+    """The certificate of a ``seal-cert.pem``. It is never given to the verifier, whose pins are
+    the shipped ones: it is only compared with them."""
+    try:
+        return ServedCertificate(SealAnchor.from_certificate(body).sha256)
+    except NodeListConfigError:            # a bundle, another kind of key, not a certificate
+        return ServedCertificate(None, "is not one certificate that can be pinned")
+
+
+def fetch_served_certificate() -> tuple[ServedCertificate, Counter[str]]:
+    """One GET, for the watch alone. The list verifies without this file, so a failure to read
+    it is a finding and not an error."""
+    with count_requests([TNL_HOST]) as counts, for_tnl() as client:
+        try:
+            body = client.get_bytes(
+                SEAL_CERTIFICATE_URL, max_bytes=SEAL_CERTIFICATE_MAX_BYTES).body
+        except EbsiError as exc:
+            status = _status_of(exc)
+            detail = type(exc).__name__ + ("" if status is None else f" {status}")
+            return ServedCertificate(None, f"could not be fetched ({detail})"), counts
+    assert body is not None                # no ETag was sent, so there is no 304
+    return read_served_certificate(body), counts
 
 
 def key_list_threshold(chain: Chain) -> int:
@@ -639,19 +773,17 @@ def key_list_threshold(chain: Chain) -> int:
     return threshold
 
 
-def watch(result: VerifiedNodeList, chain: Chain, *, now: datetime, warn_days: int,
-          last_seen_list: int = LAST_SEEN_TNL_VERSION,
-          last_seen_keys: int = LAST_SEEN_KEYS_VERSION) -> list[Finding]:
-    """The live watch's decision: the verified result and the served key file against the
-    constants of this file. ``result.accepted_keys.version`` is the key list's own version;
-    ``result.keys_version`` is the ``keysVersion`` that ``tnl.json`` names, which is not the
-    rotation signal."""
+def watch(result: VerifiedNodeList, chain: Chain, served: ServedCertificate, *, now: datetime,
+          warn_days: int) -> list[Finding]:
+    """The live watch's decision about a list the verifier accepted: the result, its seal and
+    the served certificate against the constants of this file and the shipped pins.
+    ``result.accepted_keys.version`` is the key list's own version; ``result.keys_version`` is
+    the ``keysVersion`` that ``tnl.json`` names, which is not the rotation signal."""
     return tnl_watch_findings(
         now=now, expires=result.expires, list_version=result.version,
-        keys_version=result.accepted_keys.version,
-        keylist_key_sha256=_sha256(chain.keylist_key), warn_days=warn_days,
-        last_seen_list=last_seen_list, last_seen_keys=last_seen_keys,
-        recorded_keylist_key_sha256=RECORDED_KEYLIST_KEY_SHA256)
+        keys_version=result.accepted_keys.version, served=served, seal_pin=sealing_pin(chain),
+        pins=SHIPPED_PINS, warn_days=warn_days, last_seen_list=LAST_SEEN_TNL_VERSION,
+        last_seen_keys=LAST_SEEN_KEYS_VERSION)
 
 
 # --------------------------------------------------------------------------- #
@@ -676,14 +808,27 @@ def core_v1_lane(nodes: Sequence[Node], did: str) -> None:
     assert not run.differences, "; ".join(run.differences)
 
 
-def tnl_watch_lane(result: VerifiedNodeList, chain: Chain, requests: Counter[str],
+def tnl_watch_lane(chain: Chain, served: ServedCertificate, requests: Counter[str],
                    *, now: datetime, warn_days: int) -> None:
-    """The watch over a list the verifier ACCEPTED: write the step summary, then fail once
-    with every finding (the code and the action each, in the fixed order)."""
-    findings = watch(result, chain, now=now, warn_days=warn_days)
-    write_step_summary(render_tnl_summary(
-        result=result, now=now, threshold=key_list_threshold(chain), warn_days=warn_days,
-        keylist_key_sha256=_sha256(chain.keylist_key), requests=requests, findings=findings))
+    """The watch over the files as served: verify the list for every environment, write the step
+    summary, then fail once with every finding (the code and the action each, in the fixed
+    order). A list the verifier refuses is ``REFUSED``, followed by what the served certificate
+    says, because that is where a new seal certificate shows."""
+    try:
+        results = {name: verify_chain(chain, now=now, environment=name) for name in ENVIRONMENTS}
+    except NodeListError as exc:
+        findings = [Finding("REFUSED", f"{type(exc).__name__}: {exc}"),
+                    *certificate_findings(served, SHIPPED_PINS)]
+        page = render_refused_summary(
+            error=exc, served=served, requests=requests, findings=findings)
+    else:
+        result = results["preprod"]
+        findings = watch(result, chain, served, now=now, warn_days=warn_days)
+        page = render_tnl_summary(
+            result=result, now=now, nodes={name: len(r.nodes) for name, r in results.items()},
+            threshold=key_list_threshold(chain), warn_days=warn_days, served=served,
+            seal_pin=sealing_pin(chain), requests=requests, findings=findings)
+    write_step_summary(page)
     if findings:
         pytest.fail("\n".join(str(finding) for finding in findings), pytrace=False)
 
@@ -694,7 +839,7 @@ def tnl_watch_lane(result: VerifiedNodeList, chain: Chain, requests: Counter[str
 
 @pytest.fixture(scope="module")
 def live_chain() -> tuple[Chain, Counter[str]]:
-    """The five files, fetched once per pytest process (the two workflow jobs are two
+    """The four files, fetched once per pytest process (the two workflow jobs are two
     processes, each fetching its own). Requested only by the live tests, which the skipif
     mark skips before any fixture runs."""
     return fetch_chain()
@@ -703,17 +848,17 @@ def live_chain() -> tuple[Chain, Counter[str]]:
 @needs_live
 def test_live_core_v1_preprod(live_chain: tuple[Chain, Counter[str]]) -> None:
     chain, _ = live_chain
-    result = verify_chain(chain, now=datetime.now(timezone.utc))   # never caught: see above
+    result = verify_chain(chain, now=datetime.now(timezone.utc))   # an error is a red job
     core_v1_lane(result.nodes, os.getenv("OPENVC_EBSI_CORE_DID", DEFAULT_CORE_DID))
 
 
 @needs_live
 def test_live_tnl_watch(live_chain: tuple[Chain, Counter[str]]) -> None:
     chain, requests = live_chain
-    now = datetime.now(timezone.utc)
     warn_days = parse_warn_days(os.getenv("OPENVC_TNL_WARN_DAYS"))
-    result = verify_chain(chain, now=now)              # never caught: see the module docstring
-    tnl_watch_lane(result, chain, requests, now=now, warn_days=warn_days)
+    served, more = fetch_served_certificate()
+    tnl_watch_lane(chain, served, requests + more, now=datetime.now(timezone.utc),
+                   warn_days=warn_days)
 
 
 # =========================================================================== #
@@ -744,10 +889,12 @@ def _no_runner_summary(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureR
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
 
 
-NOW = datetime(2026, 10, 16, 12, 0, 0, tzinfo=timezone.utc)
-EXPIRES = datetime(2027, 1, 4, 13, 33, 18, tzinfo=timezone.utc)      # the recorded list's
-FIXTURE_LIST_VERSION = 4
-FIXTURE_KEYS_VERSION = 1
+NOW = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+EXPIRES = datetime(2027, 3, 17, 13, 3, 22, tzinfo=timezone.utc)      # the recorded list's
+PIN_EXPIRES = datetime(2027, 10, 29, 13, 18, 3, tzinfo=timezone.utc)    # its seal's pin
+RECORDED_PIN = "1e753ee0be8ab9b09c78f5bb21d8277fa7119b6bf53482f61663261783dd5a2d"
+FIXTURE_LIST_VERSION = 5
+FIXTURE_KEYS_VERSION = 3
 SECOND = timedelta(seconds=1)
 H1 = "a" * 64
 H2 = "b" * 64
@@ -755,14 +902,26 @@ H2 = "b" * 64
 
 def _findings(**over: Any) -> list[Finding]:
     args: dict[str, Any] = dict(
-        now=NOW, expires=EXPIRES, list_version=4, keys_version=1, keylist_key_sha256=H1,
-        warn_days=14, last_seen_list=4, last_seen_keys=1, recorded_keylist_key_sha256=H1)
+        now=NOW, expires=EXPIRES, list_version=4, keys_version=1, served=ServedCertificate(H1),
+        seal_pin=H1, pins={H1: PIN_EXPIRES}, warn_days=14, last_seen_list=4, last_seen_keys=1)
     args.update(over)
     return tnl_watch_findings(**args)
 
 
 def _codes(findings: list[Finding]) -> list[str]:
     return [finding.code for finding in findings]
+
+
+def fixture_served() -> ServedCertificate:
+    return read_served_certificate(_fixture("seal-cert.pem"))
+
+
+def _last_seen(monkeypatch: pytest.MonkeyPatch, *, list_version: int = 5,
+               keys_version: int = 3) -> None:
+    """Set the last-seen constants for one test, by default to the versions of the recorded
+    files: the constants move with the live list, the recorded files stay where they were."""
+    monkeypatch.setitem(globals(), "LAST_SEEN_TNL_VERSION", list_version)
+    monkeypatch.setitem(globals(), "LAST_SEEN_KEYS_VERSION", keys_version)
 
 
 # ---- warn_days and OPENVC_TNL_WARN_DAYS: bad values are ValueError, exactly --------------
@@ -802,9 +961,12 @@ def test_the_edges_of_warn_days_are_accepted() -> None:
     ("list_version", True), ("list_version", 0), ("list_version", "4"), ("list_version", 4.0),
     ("keys_version", True), ("keys_version", 0), ("keys_version", None),
     ("last_seen_list", True), ("last_seen_list", -1), ("last_seen_keys", "1"),
-    ("keylist_key_sha256", "A" * 64), ("keylist_key_sha256", "a" * 63),
-    ("keylist_key_sha256", b"a" * 64), ("recorded_keylist_key_sha256", None),
-    ("recorded_keylist_key_sha256", ("a" * 64) + "\n"),
+    ("served", None), ("served", H1), ("served", ServedCertificate(None)),
+    ("served", ServedCertificate(H1, "and a problem")), ("served", ServedCertificate("A" * 64)),
+    ("served", ServedCertificate("a" * 63)), ("served", ServedCertificate(H1 + "\n")),
+    ("seal_pin", None), ("seal_pin", "A" * 64), ("seal_pin", H2),       # H2 is no pin
+    ("pins", {}), ("pins", None), ("pins", [H1]), ("pins", {"A" * 64: PIN_EXPIRES}),
+    ("pins", {H1: PIN_EXPIRES.replace(tzinfo=None)}), ("pins", {H1: None}),
     ("now", datetime(2026, 10, 16, 12, 0, 0)), ("now", "2026-10-16T12:00:00Z"),
     ("expires", datetime(2027, 1, 4, 13, 33, 18)), ("expires", None),
 ])
@@ -835,10 +997,10 @@ def test_an_expired_list_is_expiring(remaining: timedelta) -> None:
 
 def test_expiring_names_the_days_left_and_the_instant() -> None:
     action = _findings(now=EXPIRES - timedelta(days=7, hours=7))[0].action
-    assert "2027-01-04T13:33:18Z" in action and "7 d 7 h away" in action
+    assert "2027-03-17T13:03:22Z" in action and "7 d 7 h away" in action
 
 
-# ---- the version and anchor-file findings -------------------------------------------------
+# ---- the version and seal-certificate findings ---------------------------------------------
 
 @pytest.mark.parametrize("live", [3, 5])
 def test_a_list_version_that_moved_either_way_is_a_finding(live: int) -> None:
@@ -858,15 +1020,51 @@ def test_the_key_list_version_is_compared_to_its_own_last_seen_value() -> None:
                             last_seen_keys=4)) == ["LIST_VERSION", "KEYS_VERSION"]
 
 
-def test_a_different_key_file_is_a_finding_and_names_both_digests() -> None:
-    findings = _findings(keylist_key_sha256=H2)
-    assert _codes(findings) == ["ANCHOR_FILE"]
-    assert H1 in findings[0].action and H2 in findings[0].action
+def test_a_served_certificate_that_is_no_pin_is_a_finding_that_names_it() -> None:
+    findings = _findings(served=ServedCertificate(H2))
+    assert _codes(findings) == ["SEAL_CERTIFICATE"]
+    assert f"sha256 {H2}" in findings[0].action and "out of band" in findings[0].action
+    unread = _findings(served=ServedCertificate(None, "could not be fetched (HttpError 403)"))
+    assert _codes(unread) == ["SEAL_CERTIFICATE"]
+    assert "seal-cert.pem could not be fetched (HttpError 403), so" in unread[0].action
 
 
-def test_all_four_findings_come_in_a_fixed_order() -> None:
-    findings = _findings(now=EXPIRES, list_version=9, keys_version=9, keylist_key_sha256=H2)
-    assert _codes(findings) == ["EXPIRING", "LIST_VERSION", "KEYS_VERSION", "ANCHOR_FILE"]
+def test_any_shipped_pin_may_be_the_served_certificate() -> None:
+    pins = {H1: PIN_EXPIRES, H2: PIN_EXPIRES + timedelta(days=365)}
+    for served in (H1, H2):                    # before and after the publisher switches
+        assert _findings(pins=pins, served=ServedCertificate(served)) == []
+
+
+def test_the_pin_warning_starts_pin_warn_days_before_the_pin_of_the_seal_expires() -> None:
+    mark = PIN_EXPIRES - timedelta(days=PIN_WARN_DAYS)
+    fresh = PIN_EXPIRES + timedelta(days=365)               # a list far from its own expiry
+    assert _findings(now=mark - SECOND, expires=fresh) == []
+    findings = _findings(now=mark, expires=fresh)
+    assert _codes(findings) == ["PIN_EXPIRING"]
+    assert "2027-10-29T13:18:03Z (45 d 0 h away; warning at 45 d)" in findings[0].action
+    assert "pin the successor and release" in findings[0].action
+    late = _findings(now=PIN_EXPIRES, expires=fresh)
+    assert _codes(late) == ["PIN_EXPIRING"] and "already expired" in late[0].action
+
+
+def test_a_successor_that_is_only_pinned_does_not_silence_the_pin_warning() -> None:
+    # the verifier refuses the served seal once the pin that made it expires, however many
+    # other pins openvc ships: only a new seal ends the warning
+    args: dict[str, Any] = dict(
+        now=PIN_EXPIRES - SECOND, expires=PIN_EXPIRES + timedelta(days=60),
+        pins={H1: PIN_EXPIRES, H2: PIN_EXPIRES + timedelta(days=365)})
+    findings = _findings(seal_pin=H1, **args)
+    assert _codes(findings) == ["PIN_EXPIRING"]
+    assert "2027-10-29T13:18:03Z" in findings[0].action
+    assert "ask Europeum to seal the key list with it" in findings[0].action
+    assert _findings(seal_pin=H2, **args) == []
+
+
+def test_all_five_findings_come_in_a_fixed_order() -> None:
+    findings = _findings(now=EXPIRES, list_version=9, keys_version=9,
+                         served=ServedCertificate(H2), pins={H1: EXPIRES})
+    assert _codes(findings) == ["EXPIRING", "LIST_VERSION", "KEYS_VERSION", "SEAL_CERTIFICATE",
+                                "PIN_EXPIRING"]
     assert all(finding.action and "\n" not in finding.action for finding in findings)
 
 
@@ -1157,40 +1355,53 @@ def _fixture_result(now: datetime = NOW) -> VerifiedNodeList:
     return verify_chain(fixture_chain(), now=now)
 
 
-def test_the_tnl_summary_is_built_from_validated_values() -> None:
-    result = _fixture_result()
-    text = render_tnl_summary(
-        result=result, now=NOW, threshold=2, warn_days=14,
-        keylist_key_sha256=RECORDED_KEYLIST_KEY_SHA256,
+def _page(**over: Any) -> str:
+    args: dict[str, Any] = dict(
+        result=_fixture_result(), now=NOW, nodes={"pilot": 3, "preprod": 7}, threshold=2,
+        warn_days=14, served=ServedCertificate(RECORDED_PIN), seal_pin=RECORDED_PIN,
         requests=Counter({"tnl.ebsi.eu": 5}), findings=[])
+    args.update(over)
+    return render_tnl_summary(**args)
+
+
+def test_the_tnl_summary_is_built_from_validated_values() -> None:
+    text = _page()
     for needle in (f"tnl.json version | {FIXTURE_LIST_VERSION} (last seen {LAST_SEEN_TNL_VERSION};"
                    f" shipped floor {LIST_VERSION_FLOOR}, lag"
                    f" {LAST_SEEN_TNL_VERSION - LIST_VERSION_FLOOR})",
-                   "2026-10-06T13:33:18Z", "2027-01-04T13:33:18Z", "days left | 80 (warning at 14)",
+                   "2026-12-17T13:03:22Z", "2027-03-17T13:03:22Z", "days left | 84 (warning at 14)",
+                   "nodes | pilot 3, preprod 7 |",
                    f"trusted-keys.json version | {FIXTURE_KEYS_VERSION} (last seen"
                    f" {LAST_SEEN_KEYS_VERSION}; shipped floor {KEYS_VERSION_FLOOR}, lag"
                    f" {LAST_SEEN_KEYS_VERSION - KEYS_VERSION_FLOOR})",
-                   "custodian threshold | 2", "the recorded file", "tnl.ebsi.eu: 5",
+                   "custodian threshold | 2", "seal-cert.pem | a shipped pin",
+                   "the pin that made the seal expires | 2027-10-29T13:18:03Z", "tnl.ebsi.eu: 5",
                    "**Findings:** none"):
         assert needle in text, needle
 
 
 def test_the_tnl_summary_lists_each_finding_by_code_only() -> None:
-    result = _fixture_result()
-    findings = _findings(now=EXPIRES, keylist_key_sha256=H2)
-    text = render_tnl_summary(
-        result=result, now=EXPIRES - timedelta(days=3), threshold=2, warn_days=14,
-        keylist_key_sha256=H2, requests=Counter(), findings=findings)
-    assert "- `EXPIRING`" in text and "- `ANCHOR_FILE`" in text
-    assert "NOT the recorded file" in text and "days left | 3 " in text
+    text = _page(now=EXPIRES - timedelta(days=3), served=ServedCertificate(H2),
+                 findings=_findings(now=EXPIRES, served=ServedCertificate(H2)))
+    assert "- `EXPIRING`" in text and "- `SEAL_CERTIFICATE`" in text
+    assert f"seal-cert.pem | NOT a shipped pin ({H2})" in text and "days left | 3 " in text
     assert "look for a reissue" not in text            # the actions go to the failure, not here
 
 
 def test_the_tnl_summary_says_expired_for_a_clock_past_expires() -> None:
-    text = render_tnl_summary(
-        result=_fixture_result(), now=EXPIRES + SECOND, threshold=2, warn_days=14,
-        keylist_key_sha256=H1, requests=Counter(), findings=[])
+    text = _page(now=EXPIRES + SECOND, served=ServedCertificate(None, "could not be read"))
     assert "days left | expired (warning at 14)" in text
+    assert "seal-cert.pem | NOT a shipped pin (could not be read)" in text
+
+
+def test_the_page_of_a_refused_list_shows_the_class_and_the_certificate_and_no_message() -> None:
+    error = NodeListConfigError("a | message\n# with markup")
+    text = render_refused_summary(
+        error=error, served=ServedCertificate(H2), requests=Counter({"tnl.ebsi.eu": 5}),
+        findings=[Finding("REFUSED", str(error))])
+    assert "the list was refused | NodeListConfigError |" in text
+    assert f"NOT a shipped pin ({H2})" in text and "- `REFUSED`" in text
+    assert "markup" not in text
 
 
 HOSTILE = [
@@ -1207,7 +1418,7 @@ def test_a_cell_never_shows_what_could_break_the_table_or_the_page(value: object
 
 def test_a_cell_shows_ints_instants_and_plain_ascii() -> None:
     assert _cell(7) == "7"
-    assert _cell(NOW) == "2026-10-16T12:00:00Z"
+    assert _cell(NOW) == "2026-12-23T12:00:00Z"
     assert _cell("api-preprod.ebsi.grnet.gr") == "api-preprod.ebsi.grnet.gr"
     assert _cell("HttpTransientExhausted") == "HttpTransientExhausted"
     assert _cell(datetime(2026, 1, 1)) == "(not shown)"           # naive: not from the verifier
@@ -1260,7 +1471,7 @@ def test_the_step_summary_is_appended_where_the_runner_says_and_nowhere_else(
 
 
 def test_only_the_two_live_tests_read_the_wall_clock() -> None:
-    # the recorded list expires 2027-01-04: an offline test that read the clock would go red
+    # the recorded list expires 2027-03-17: an offline test that read the clock would go red
     # that day. The clock is read inside a live test, never at import and never in a helper.
     tree = ast.parse(Path(__file__).read_text())
     readers = {
@@ -1294,41 +1505,60 @@ def test_the_offline_suite_has_no_step_summary_target() -> None:
     assert "GITHUB_STEP_SUMMARY" not in os.environ
 
 
-# ---- the real chain of #319, through the real verifier, with the clock fixed -------------
+# ---- the recorded chain, through the real verifier, with the clock fixed ------------------
 
-def test_the_recorded_key_file_is_the_shipped_anchor() -> None:
-    block = (TNL_FIXTURES / "keylist-key.asc").read_bytes()
-    assert Anchor.from_public_key_block(block) == EUROPEUM_KEY_LIST_ANCHOR
-    assert RECORDED_KEYLIST_KEY_SHA256 == (
-        "a222771cb519abd48df677519caa7c3614219b9a15885c6ca232ad05f65908e5")
+def test_the_recorded_certificate_is_the_shipped_pin_that_made_the_recorded_seal() -> None:
+    assert fixture_served() == ServedCertificate(RECORDED_PIN)
+    assert SHIPPED_PINS[RECORDED_PIN] == PIN_EXPIRES
+    assert sealing_pin(fixture_chain()) == RECORDED_PIN
 
 
-def test_the_recorded_chain_with_last_seen_equal_to_its_versions_has_no_findings() -> None:
+def _another_anchor() -> SealAnchor:
+    """A pin that made none of the recorded seals: a self-signed RSA certificate."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "successor")])
+    certificate = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(2)
+        .not_valid_before(NOW).not_valid_after(PIN_EXPIRES + timedelta(days=365))
+        .sign(key, hashes.SHA256()))
+    return SealAnchor.from_certificate(certificate.public_bytes(serialization.Encoding.DER))
+
+
+def test_the_pin_that_made_the_seal_is_found_whatever_the_order_of_the_pins(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    shipped, other = EUROPEUM_SEAL_ANCHORS, _another_anchor()
+    for pins in ((other, *shipped), (*shipped, other)):
+        monkeypatch.setitem(globals(), "EUROPEUM_SEAL_ANCHORS", pins)
+        assert sealing_pin(fixture_chain()) == RECORDED_PIN
+
+
+def test_a_served_file_that_is_not_one_certificate_has_no_digest() -> None:
+    pem = _fixture("seal-cert.pem")
+    assert read_served_certificate(pem + b"\n") == fixture_served()            # layout only
+    for other in (b"", b"<html>", pem[:100], pem + pem):       # a bundle is for a person to read
+        served = read_served_certificate(other)
+        assert served.sha256 is None and "is not one certificate" in served.problem
+
+
+def test_the_recorded_chain_with_last_seen_equal_to_its_versions_has_no_findings(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    _last_seen(monkeypatch)
     chain = fixture_chain()
     result = verify_chain(chain, now=NOW)
     assert (result.version, result.accepted_keys.version) == (
         FIXTURE_LIST_VERSION, FIXTURE_KEYS_VERSION)
-    assert tnl_watch_findings(
-        now=NOW, expires=result.expires, list_version=result.version,
-        keys_version=result.accepted_keys.version, keylist_key_sha256=_sha256(chain.keylist_key),
-        warn_days=14, last_seen_list=FIXTURE_LIST_VERSION, last_seen_keys=FIXTURE_KEYS_VERSION,
-        recorded_keylist_key_sha256=RECORDED_KEYLIST_KEY_SHA256) == []
+    assert watch(result, chain, fixture_served(), now=NOW, warn_days=14) == []
 
 
-def test_the_recorded_chain_warns_at_exactly_fourteen_days_and_not_a_second_before() -> None:
+def test_the_recorded_chain_warns_at_exactly_fourteen_days_and_not_a_second_before(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    _last_seen(monkeypatch)
     chain = fixture_chain()
-    result = verify_chain(chain, now=NOW)
-    mark = result.expires - timedelta(days=14)
-    kwargs: dict[str, Any] = dict(
-        expires=result.expires, list_version=result.version,
-        keys_version=result.accepted_keys.version, keylist_key_sha256=_sha256(chain.keylist_key),
-        warn_days=14, last_seen_list=result.version, last_seen_keys=result.accepted_keys.version,
-        recorded_keylist_key_sha256=RECORDED_KEYLIST_KEY_SHA256)
-    assert _codes(tnl_watch_findings(now=mark, **kwargs)) == ["EXPIRING"]
-    assert tnl_watch_findings(now=mark - SECOND, **kwargs) == []
-    # and the verifier itself accepts the list at both instants
-    assert verify_chain(chain, now=mark).expires == result.expires
-    assert verify_chain(chain, now=mark - SECOND).expires == result.expires
+    mark = EXPIRES - timedelta(days=14)
+    for now, codes in ((mark - SECOND, []), (mark, ["EXPIRING"])):
+        result = verify_chain(chain, now=now)        # the verifier accepts it at both instants
+        assert _codes(watch(result, chain, fixture_served(), now=now, warn_days=14)) == codes
 
 
 @pytest.mark.parametrize("offset", [timedelta(0), SECOND, timedelta(days=30)], ids=repr)
@@ -1339,43 +1569,42 @@ def test_the_recorded_chain_past_its_expiry_is_the_verifiers_expiry_class(
     assert type(caught.value) is NodeListExpired
 
 
-def test_the_watch_reads_the_key_list_own_version_and_the_served_key_file() -> None:
-    chain = fixture_chain()
+def test_the_watch_reads_the_key_list_own_version_and_the_served_certificate(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    _last_seen(monkeypatch)
+    chain, served = fixture_chain(), fixture_served()
     result = verify_chain(chain, now=NOW)
-    seen = dict(last_seen_list=FIXTURE_LIST_VERSION, last_seen_keys=FIXTURE_KEYS_VERSION)
-    assert watch(result, chain, now=NOW, warn_days=14, **seen) == []
     # tnl.json's keysVersion is not the rotation signal: only trusted-keys.json's own version is
     moved = dataclasses.replace(result, keys_version=7)
-    assert watch(moved, chain, now=NOW, warn_days=14, **seen) == []
+    assert watch(moved, chain, served, now=NOW, warn_days=14) == []
     rotated = dataclasses.replace(
         result, accepted_keys=Accepted(FIXTURE_KEYS_VERSION + 1, "0" * 64))
-    assert _codes(watch(rotated, chain, now=NOW, warn_days=14, **seen)) == ["KEYS_VERSION"]
-    swapped = dataclasses.replace(chain, keylist_key=chain.keylist_key + b"\n")
-    assert _codes(watch(result, swapped, now=NOW, warn_days=14, **seen)) == ["ANCHOR_FILE"]
+    assert _codes(watch(rotated, chain, served, now=NOW, warn_days=14)) == ["KEYS_VERSION"]
+    assert _codes(watch(result, chain, ServedCertificate(H2), now=NOW, warn_days=14)) == [
+        "SEAL_CERTIFICATE"]
     older = dataclasses.replace(result, expires=NOW + timedelta(days=14))
-    assert _codes(watch(older, chain, now=NOW, warn_days=14, **seen)) == ["EXPIRING"]
+    assert _codes(watch(older, chain, served, now=NOW, warn_days=14)) == ["EXPIRING"]
 
 
-def test_the_watch_defaults_to_the_last_seen_constants() -> None:
+@pytest.mark.parametrize("seen,codes", [
+    ({"list_version": 4}, ["LIST_VERSION"]), ({"list_version": 6}, ["LIST_VERSION"]),
+    ({"keys_version": 2}, ["KEYS_VERSION"]), ({"keys_version": 4}, ["KEYS_VERSION"]),
+], ids=["list-moved-on", "list-went-back", "keys-moved-on", "keys-went-back"])
+def test_the_watch_compares_with_the_last_seen_constants(
+        monkeypatch: pytest.MonkeyPatch, seen: dict[str, int], codes: list[str]) -> None:
+    _last_seen(monkeypatch, **seen)
     chain = fixture_chain()
-    # a result AT the last-seen versions (the constants move; the fixture stays where it was)
-    at_last_seen = dataclasses.replace(
-        verify_chain(chain, now=NOW), version=LAST_SEEN_TNL_VERSION,
-        accepted_keys=Accepted(LAST_SEEN_KEYS_VERSION, "0" * 64))
-    assert watch(at_last_seen, chain, now=NOW, warn_days=14) == []
-    moved = dataclasses.replace(at_last_seen, version=LAST_SEEN_TNL_VERSION + 1)
-    assert _codes(watch(moved, chain, now=NOW, warn_days=14)) == ["LIST_VERSION"]
-    rotated = dataclasses.replace(
-        at_last_seen, accepted_keys=Accepted(LAST_SEEN_KEYS_VERSION + 1, "0" * 64))
-    assert _codes(watch(rotated, chain, now=NOW, warn_days=14)) == ["KEYS_VERSION"]
+    result = verify_chain(chain, now=NOW)
+    assert _codes(watch(result, chain, fixture_served(), now=NOW, warn_days=14)) == codes
 
 
 def test_the_recorded_chain_is_verified_as_the_stateless_caller() -> None:
     # the source of the verification the live tests make, read as text: no stored state, no
-    # max_age, the shipped anchor and floors (no override passed)
+    # max_age, the shipped pins and floors (no override passed), and not the deprecated lane
     source = inspect.getsource(verify_chain)
     assert "last_accepted_list=None" in source and "last_accepted_keys=None" in source
-    for override in ("anchor", "list_floor", "keys_floor", "max_age", "min_threshold"):
+    for override in ("anchor", "seal_anchors", "keys_sig", "list_floor", "keys_floor", "max_age",
+                     "min_threshold"):
         assert f"{override}=" not in source
 
 
@@ -1429,15 +1658,16 @@ def _transport(monkeypatch: pytest.MonkeyPatch,
                tweak: dict[str, Callable[[bytes], bytes]] | None = None,
                drop: Callable[[str], bool] | None = None) -> list[str]:
     """Patch ``httpx.Client`` so every EbsiHttpClient built afterwards serves the recorded
-    bodies of the two preprod nodes (plus ``/v1/alive``) and the recorded list chain on
+    bodies of the two preprod nodes (plus ``/v1/alive``) and the recorded files of
     ``tnl.ebsi.eu``. ``tweak`` edits a body by URL
     substring, ``drop`` removes the routes it matches (a 404), and a third node answers 403
     with an HTML page."""
-    routes = {url: body for url, body in _recorded_routes().items()
-              if not (drop is not None and drop(url))}
-    for name in ("tnl.json", "tnl.json.sig", "trusted-keys.json", "trusted-keys.json.sig",
-                 "keylist-key.asc"):                        # the list host: the recorded chain
-        routes[f"https://{TNL_HOST}/{name}"] = (TNL_FIXTURES / name).read_bytes()
+    routes = _recorded_routes()
+    for name in ("tnl.json", "tnl.json.sig", "trusted-keys.json", "trusted-keys.p7s",
+                 "seal-cert.pem"):
+        routes[f"https://{TNL_HOST}/{name}"] = _fixture(name)
+    if drop is not None:
+        routes = {url: body for url, body in routes.items() if not drop(url)}
     seen: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1496,29 +1726,44 @@ def test_the_recorded_bodies_of_two_preprod_nodes_agree_through_real_clients(
     assert len(seen) == 11
 
 
-def test_fetch_chain_makes_five_gets_to_the_list_host_alone_and_returns_the_bytes_as_served(
+def test_fetch_chain_makes_four_gets_to_the_list_host_alone_and_returns_the_bytes_as_served(
         monkeypatch: pytest.MonkeyPatch) -> None:
     seen = _transport(monkeypatch)
     chain, counts = fetch_chain()
     assert chain == fixture_chain()
     assert seen == [f"https://{TNL_HOST}/{name}" for name in (
-        "trusted-keys.json", "trusted-keys.json.sig", "tnl.json", "tnl.json.sig",
-        "keylist-key.asc")]
-    assert counts == {TNL_HOST: 5}
+        "trusted-keys.json", "trusted-keys.p7s", "tnl.json", "tnl.json.sig")]
+    assert counts == {TNL_HOST: 4}
     assert verify_chain(chain, now=NOW).version == FIXTURE_LIST_VERSION
 
 
-def test_fetch_chain_refuses_a_key_file_over_its_cap_and_an_answer_that_is_not_a_200(
+def test_the_served_certificate_is_one_more_get_to_the_list_host(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    _transport(monkeypatch, tweak={"keylist-key.asc": lambda b: b + b"x" * KEYLIST_KEY_MAX_BYTES})
-    with pytest.raises(HttpError) as caught:
-        fetch_chain()
-    assert type(caught.value) is HttpError and "exceeds" in str(caught.value)
+    seen = _transport(monkeypatch)
+    assert fetch_served_certificate() == (fixture_served(), {TNL_HOST: 1})
+    assert seen == [SEAL_CERTIFICATE_URL]
 
 
-@pytest.mark.parametrize("name", ["tnl.json", "keylist-key.asc"])
-def test_fetch_chain_does_not_follow_a_redirect_away_from_the_list_host(
-        monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+@pytest.mark.parametrize("route,problem", [
+    ({"drop": lambda url: url == SEAL_CERTIFICATE_URL}, "could not be fetched (HttpNotFound 404)"),
+    ({"tweak": {"seal-cert.pem": lambda body: body + b"x" * SEAL_CERTIFICATE_MAX_BYTES}},
+     "could not be fetched (HttpError 200)"),
+    ({"tweak": {"seal-cert.pem": lambda body: b"<html>"}},
+     "is not one certificate that can be pinned"),
+], ids=["missing", "oversized", "not-a-certificate"])
+def test_a_certificate_file_that_cannot_be_read_is_a_finding_that_names_it(
+        monkeypatch: pytest.MonkeyPatch, route: dict[str, Any], problem: str) -> None:
+    _transport(monkeypatch, **route)
+    served, _ = fetch_served_certificate()
+    assert served == ServedCertificate(None, problem)
+    findings = certificate_findings(served, SHIPPED_PINS)
+    assert _codes(findings) == ["SEAL_CERTIFICATE"]
+    assert f"the served seal-cert.pem {problem}" in findings[0].action
+    assert fetch_chain()[0] == fixture_chain()         # the core-v1 lane does not need the file
+
+
+def _redirecting(monkeypatch: pytest.MonkeyPatch, name: str) -> list[str]:
+    """The recorded transport, except that the file *name* answers 302 to another host."""
     seen = _transport(monkeypatch)
     inner = httpx.Client
 
@@ -1535,10 +1780,25 @@ def test_fetch_chain_does_not_follow_a_redirect_away_from_the_list_host(
         return client
 
     monkeypatch.setattr(httpx, "Client", redirecting)
+    return seen
+
+
+@pytest.mark.parametrize("name", ["tnl.json", "trusted-keys.p7s"])
+def test_fetch_chain_does_not_follow_a_redirect_away_from_the_list_host(
+        monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    seen = _redirecting(monkeypatch, name)
     with pytest.raises(HttpError) as caught:
         fetch_chain()
     assert type(caught.value) is HttpError and "302" in str(caught.value)
     assert not any("evil.example" in url for url in seen)
+
+
+def test_the_served_certificate_is_not_read_through_a_redirect(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _redirecting(monkeypatch, "seal-cert.pem")
+    served, _ = fetch_served_certificate()
+    assert served == ServedCertificate(None, "could not be fetched (HttpError 302)")
+    assert seen == []
 
 
 def test_the_offline_suite_refuses_a_socket_and_a_name_lookup() -> None:
@@ -1691,93 +1951,126 @@ def test_the_core_v1_lane_a_failed_read_propagates_and_the_page_is_still_written
     assert f"| {NODE_INCM.host} | read failed: HttpNotFound |" in page
 
 
-def _result_at_last_seen(chain: Chain) -> VerifiedNodeList:
-    """The recorded list as if it were at the last-seen versions (the constants move, the
-    fixture stays where it was)."""
-    return dataclasses.replace(
-        verify_chain(chain, now=NOW), version=LAST_SEEN_TNL_VERSION,
-        accepted_keys=Accepted(LAST_SEEN_KEYS_VERSION, "0" * 64))
+def _run_watch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, chain: Chain | None = None,
+               served: ServedCertificate | None = None, now: datetime = NOW,
+               warn_days: int = DEFAULT_WARN_DAYS) -> tuple[list[str], str]:
+    """Run the lane, by default on the recorded files: the lines of its failure (none when it
+    is green) and the page it wrote."""
+    target = _summary_target(monkeypatch, tmp_path)
+    lines: list[str] = []
+    try:
+        tnl_watch_lane(chain or fixture_chain(), served or fixture_served(),
+                       Counter({TNL_HOST: 5}), now=now, warn_days=warn_days)
+    except pytest.fail.Exception as exc:
+        assert exc.msg
+        lines = exc.msg.split("\n")
+    return lines, target.read_text()
+
+
+def _page_codes(page: str) -> list[str]:
+    return [line[3:-1] for line in page.splitlines() if line.startswith("- `")]
 
 
 def test_the_tnl_watch_lane_a_quiet_list_is_green_and_writes_its_page(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    chain = fixture_chain()
-    target = _summary_target(monkeypatch, tmp_path)
-    tnl_watch_lane(_result_at_last_seen(chain), chain, Counter({TNL_HOST: 5}),
-                   now=NOW, warn_days=DEFAULT_WARN_DAYS)                  # no exception
-    page = target.read_text()
-    assert "**Findings:** none" in page and "keylist-key.asc | the recorded file" in page
+    _last_seen(monkeypatch)
+    lines, page = _run_watch(monkeypatch, tmp_path)
+    assert lines == []
+    assert "**Findings:** none" in page and "seal-cert.pem | a shipped pin" in page
     assert "custodian threshold | 2" in page and f"{TNL_HOST}: 5" in page
+    counts = {name: len(verify_chain(fixture_chain(), now=NOW, environment=name).nodes)
+              for name in ("pilot", "preprod", "prod")}
+    assert "| nodes | pilot {pilot}, preprod {preprod}, prod {prod} |".format(**counts) in page
 
 
-def _moved_list(result: VerifiedNodeList, chain: Chain) -> tuple[VerifiedNodeList, Chain]:
-    return dataclasses.replace(result, version=result.version + 1), chain
-
-
-def _rotated_keys(result: VerifiedNodeList, chain: Chain) -> tuple[VerifiedNodeList, Chain]:
-    return dataclasses.replace(
-        result, accepted_keys=Accepted(result.accepted_keys.version + 1, "0" * 64)), chain
-
-
-def _swapped_key_file(result: VerifiedNodeList, chain: Chain) -> tuple[VerifiedNodeList, Chain]:
-    return result, dataclasses.replace(chain, keylist_key=chain.keylist_key + b"\n")
-
-
-@pytest.mark.parametrize("code,change,now", [
-    ("EXPIRING", None, EXPIRES - timedelta(days=DEFAULT_WARN_DAYS)),
-    ("LIST_VERSION", _moved_list, NOW),
-    ("KEYS_VERSION", _rotated_keys, NOW),
-    ("ANCHOR_FILE", _swapped_key_file, NOW),
-], ids=["expiring", "list-version", "keys-version", "anchor-file"])
+@pytest.mark.parametrize("code,constant,served,now", [
+    ("EXPIRING", {}, None, EXPIRES - timedelta(days=DEFAULT_WARN_DAYS)),
+    ("LIST_VERSION", {"LAST_SEEN_TNL_VERSION": FIXTURE_LIST_VERSION - 1}, None, NOW),
+    ("KEYS_VERSION", {"LAST_SEEN_KEYS_VERSION": FIXTURE_KEYS_VERSION - 1}, None, NOW),
+    ("SEAL_CERTIFICATE", {}, ServedCertificate(H2), NOW),
+    # the recorded list expires before its pin does, so the expiry of the pin is moved instead;
+    # a successor is pinned already, and the recorded seal was not made with it
+    ("PIN_EXPIRING", {"SHIPPED_PINS": {RECORDED_PIN: NOW + timedelta(days=PIN_WARN_DAYS),
+                                       H2: NOW + timedelta(days=365)}}, None, NOW),
+], ids=["expiring", "list-version", "keys-version", "seal-certificate", "pin-expiring"])
 def test_the_tnl_watch_lane_each_cause_is_a_red_job_with_its_action_and_its_page_entry(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, code: str,
-        change: Callable[[VerifiedNodeList, Chain], tuple[VerifiedNodeList, Chain]] | None,
-        now: datetime) -> None:
-    chain = fixture_chain()
-    result = _result_at_last_seen(chain)
-    if change is not None:
-        result, chain = change(result, chain)
-    target = _summary_target(monkeypatch, tmp_path)
-    with pytest.raises(pytest.fail.Exception) as caught:
-        tnl_watch_lane(result, chain, Counter(), now=now, warn_days=DEFAULT_WARN_DAYS)
-    message = caught.value.msg
-    assert message is not None and message.startswith(f"{code}: ")
-    assert "\n" not in message and len(message) > len(code) + 2          # one finding, an action
-    page = target.read_text()
-    assert f"- `{code}`" in page and page.count("- `") == 1
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, code: str, constant: dict[str, Any],
+        served: ServedCertificate | None, now: datetime) -> None:
+    _last_seen(monkeypatch)
+    for name, value in constant.items():
+        monkeypatch.setitem(globals(), name, value)
+    lines, page = _run_watch(monkeypatch, tmp_path, served=served, now=now)
+    assert len(lines) == 1 and lines[0].startswith(f"{code}: ")
+    assert len(lines[0]) > len(code) + 2                                 # it carries an action
+    assert _page_codes(page) == [code]
 
 
 def test_the_tnl_watch_lane_warns_at_the_days_it_was_given_not_at_the_default(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # the forced-red dispatch of the workflow: 80 days left at NOW, a warning at 100 (365 live)
-    chain = fixture_chain()
-    result = _result_at_last_seen(chain)
-    target = _summary_target(monkeypatch, tmp_path)
-    with pytest.raises(pytest.fail.Exception) as caught:
-        tnl_watch_lane(result, chain, Counter(), now=NOW, warn_days=100)
-    assert caught.value.msg is not None and caught.value.msg.startswith("EXPIRING: ")
-    assert "warning at 100 d" in caught.value.msg
-    assert "days left | 80 (warning at 100)" in target.read_text()
+    # the forced-red dispatch of the workflow: 84 days left at NOW, a warning at 100 (365 live)
+    _last_seen(monkeypatch)
+    lines, page = _run_watch(monkeypatch, tmp_path, warn_days=100)
+    assert len(lines) == 1 and lines[0].startswith("EXPIRING: ") and "warning at 100 d" in lines[0]
+    assert "days left | 84 (warning at 100)" in page
 
 
 def test_the_tnl_watch_lane_fails_once_with_every_finding_in_the_fixed_order(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _last_seen(monkeypatch, list_version=4, keys_version=2)
+    now = EXPIRES - SECOND
+    monkeypatch.setitem(globals(), "SHIPPED_PINS", {RECORDED_PIN: now})
+    lines, page = _run_watch(monkeypatch, tmp_path, served=ServedCertificate(H2), now=now)
+    codes = ["EXPIRING", "LIST_VERSION", "KEYS_VERSION", "SEAL_CERTIFICATE", "PIN_EXPIRING"]
+    assert [line.split(":")[0] for line in lines] == codes == _page_codes(page)
     chain = fixture_chain()
-    result, chain = _swapped_key_file(*_rotated_keys(*_moved_list(
-        _result_at_last_seen(chain), chain)))
-    target = _summary_target(monkeypatch, tmp_path)
-    with pytest.raises(pytest.fail.Exception) as caught:
-        tnl_watch_lane(result, chain, Counter(), now=EXPIRES, warn_days=DEFAULT_WARN_DAYS)
-    message = caught.value.msg
-    assert message is not None
-    lines = message.split("\n")
-    assert [line.split(":")[0] for line in lines] == [
-        "EXPIRING", "LIST_VERSION", "KEYS_VERSION", "ANCHOR_FILE"]
-    expected = watch(result, chain, now=EXPIRES, warn_days=DEFAULT_WARN_DAYS)
-    assert lines == [str(finding) for finding in expected]
-    page = target.read_text()
-    assert [line for line in page.splitlines() if line.startswith("- `")] == [
-        "- `EXPIRING`", "- `LIST_VERSION`", "- `KEYS_VERSION`", "- `ANCHOR_FILE`"]
+    assert lines == [str(finding) for finding in watch(
+        verify_chain(chain, now=now), chain, ServedCertificate(H2), now=now,
+        warn_days=DEFAULT_WARN_DAYS)]
+
+
+def _sealed_by_another_certificate() -> Chain:
+    """The recorded chain with a seal that names a certificate nobody pinned."""
+    chain = fixture_chain()
+    serial = bytes.fromhex("57db01cbfcaa64ee629d135e")
+    at = chain.keys_seal.rindex(serial)                    # the signer's, after the certificate's
+    seal = chain.keys_seal[:at] + bytes(11) + b"\x01" + chain.keys_seal[at + len(serial):]
+    return dataclasses.replace(chain, keys_seal=seal)
+
+
+def test_the_tnl_watch_lane_a_new_seal_and_a_new_certificate_are_reported_together(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # Europeum renews its certificate without notice: the list is refused, and the job has to
+    # say which certificate to check, which is the one thing a person needs from it
+    lines, page = _run_watch(monkeypatch, tmp_path, chain=_sealed_by_another_certificate(),
+                             served=ServedCertificate(H2))
+    assert len(lines) == 2
+    assert lines[0].startswith("REFUSED: NodeListSignatureError: ")
+    assert lines[1].startswith("SEAL_CERTIFICATE: ") and H2 in lines[1]
+    assert _page_codes(page) == ["REFUSED", "SEAL_CERTIFICATE"]
+    assert "the list was refused | NodeListSignatureError" in page and H2 in page
+    assert "tnl.json version" not in page                 # nothing of an unauthenticated list
+
+
+def test_the_tnl_watch_lane_a_refused_list_is_red_when_nothing_else_is_wrong(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    lines, page = _run_watch(monkeypatch, tmp_path, now=EXPIRES)
+    assert len(lines) == 1 and lines[0].startswith("REFUSED: NodeListExpired: ")
+    assert _page_codes(page) == ["REFUSED"] and "seal-cert.pem | a shipped pin" in page
+
+
+def test_the_tnl_watch_lane_asks_for_every_environment(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    real = verify_chain
+
+    def without_prod(chain: Chain, *, now: datetime, environment: str) -> VerifiedNodeList:
+        if environment == "prod":
+            raise NodeListEnvironmentMissing("the node list has no prod environment")
+        return real(chain, now=now, environment=environment)
+
+    monkeypatch.setitem(globals(), "verify_chain", without_prod)
+    lines, page = _run_watch(monkeypatch, tmp_path)
+    assert lines == ["REFUSED: NodeListEnvironmentMissing: the node list has no prod environment"]
+    assert _page_codes(page) == ["REFUSED"]
 
 
 # ---- the live tests are opt-in, and the workflow can select them by name -----------------
@@ -1793,18 +2086,19 @@ def test_each_live_test_is_skipped_unless_the_opt_in_variable_is_one(name: str) 
     assert marks[0].kwargs["reason"] == "live EBSI test is opt-in"
 
 
-@pytest.mark.parametrize("name,lane", [
-    ("test_live_core_v1_preprod", "core_v1_lane"), ("test_live_tnl_watch", "tnl_watch_lane"),
+@pytest.mark.parametrize("name,before,lane", [
+    ("test_live_core_v1_preprod", "verify_chain", "core_v1_lane"),
+    ("test_live_tnl_watch", "fetch_served_certificate", "tnl_watch_lane"),
 ], ids=["core-v1-smoke", "watch"])
-def test_each_live_test_verifies_the_chain_and_ends_by_running_its_lane(
-        name: str, lane: str) -> None:
-    # a live test that did not reach its lane would be green without having checked anything
+def test_each_live_test_ends_by_running_its_lane(name: str, before: str, lane: str) -> None:
+    # a live test that did not reach its lane would be green without having checked anything:
+    # core-v1 hands its lane the nodes of a verified list, and the watch's lane verifies itself
     function = ast.parse(inspect.getsource(globals()[name])).body[0]
     assert isinstance(function, ast.FunctionDef)
-    verifies = [stmt for stmt in function.body if isinstance(stmt, ast.Assign)
-                and isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name)
-                and stmt.value.func.id == "verify_chain"]
-    assert len(verifies) == 1
+    calls = [stmt for stmt in function.body if isinstance(stmt, ast.Assign)
+             and isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name)
+             and stmt.value.func.id == before]
+    assert len(calls) == 1
     last = function.body[-1]
     assert isinstance(last, ast.Expr) and isinstance(last.value, ast.Call)
     assert isinstance(last.value.func, ast.Name) and last.value.func.id == lane

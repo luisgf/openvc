@@ -429,9 +429,11 @@ assert patient.retry_after_max_s == 30.0
   `for_tnl()` builds a client that allow-lists `tnl.ebsi.eu` **alone**, and
   `get_tnl_files()` fetches the four signed Trusted Nodes List documents through it. **The
   bytes are unauthenticated**: the helper verifies nothing, polls nothing, stores nothing
-  and never fetches the pinned key-list key; keep the bytes and the ETags yourself and
+  and never fetches the pinned seal certificate; keep the bytes and the ETags yourself and
   hand the bytes to a verifier ([ADR-0009](https://github.com/luisgf/openvc/blob/main/docs/adr/ADR-0009-ebsi-core-api-v1-and-node-trust.md)
-  D4).
+  D4). Since 1.40.0 the second document is `trusted-keys.p7s`, the seal, and no longer
+  `trusted-keys.json.sig`, which EBSI has retired: an ETag you stored under the old name is
+  refused (`HttpError`), so drop it.
 
 <!-- docs: no-run -->
 ```python
@@ -461,19 +463,19 @@ files = get_tnl_files(etags=etags)           # a 304 is BytesResponse(None, <the
     issuer record read from each through the `"core-v1"` adapters; red if a read fails
     or the two parsed results differ. A node that does not answer is passed over.
   - **Trusted Nodes List watch** (same file): verifies the live list with the shipped
-    anchor and floors and no stored state, and is red when the list is within 14 days of
-    its `expires` (a daily schedule, so the warning arrives within a day of that mark), when
-    `tnl.json` or `trusted-keys.json` is at a version other than the one last seen, or
-    when the served `keylist-key.asc` is not the recorded file. A red run changes
-    nothing by itself: the maintainer bumps the last-seen constant in a test-only PR and
-    re-records the fixtures.
+    seal certificates and floors and no stored state, and is red when the list is within 14
+    days of its `expires` (a daily schedule, so the warning arrives within a day of that
+    mark), when `tnl.json` or `trusted-keys.json` is at a version other than the one last
+    seen, when the served `seal-cert.pem` is not a certificate openvc pins, or when the pin that
+    made the served seal has 45 days left. A red run changes nothing by itself: a new version
+    needs a test-only PR and new fixtures, a new certificate needs a release.
 
 ### Which node? Verifying the Trusted Nodes List
 
 EBSI no longer publishes a host to call. A client picks a *node* from the **Trusted Nodes
 List (TNL)** at `https://tnl.ebsi.eu`: a JSON document signed with OpenPGP by a threshold of
-*custodians*, whose keys are in a second document signed by one Europeum **key-list key**.
-`openvc_ebsi.nodes.verify_node_list` checks that chain **offline**, from the four files
+*custodians*, whose keys are in a second document that carries Europeum's **qualified electronic
+seal**. `openvc_ebsi.nodes.verify_node_list` checks that chain **offline**, from the four files
 exactly as served, and returns the nodes of **one** environment (`"pilot"`, `"preprod"` or
 `"prod"`, the list's own names). It fetches nothing, reads no clock, opens no socket and
 keeps nothing
@@ -492,7 +494,8 @@ from openvc_ebsi.nodes import verify_node_list
 # re-format them (a str is refused)
 try:
     result = verify_node_list(
-        tnl=tnl_bytes, tnl_sig=tnl_sig_bytes, keys=keys_bytes, keys_sig=keys_sig_bytes,
+        tnl=tnl_bytes, tnl_sig=tnl_sig_bytes,
+        keys=keys_bytes, keys_seal=keys_seal_bytes,       # trusted-keys.json, trusted-keys.p7s
         environment="prod",
         now=datetime.now(timezone.utc),            # required: the function reads no clock
         last_accepted_list=saved_list,             # Accepted(version, sha256), None on a first run
@@ -532,10 +535,12 @@ with for_nodes(result, clock=lambda: datetime.now(timezone.utc),
 The chain, in the order it is checked (a stage never reads bytes the previous one did not
 authenticate):
 
-1. the arguments and the size caps (a `.sig` file is capped at 4 KiB);
-2. `trusted-keys.json.sig` must carry a valid signature by the **anchor**, and only then is
-   `trusted-keys.json` parsed (its version is checked against the floor and your
-   `last_accepted_keys`; `threshold` must be between 1 and the number of custodians);
+1. the arguments and the size caps (the seal is capped at 16 KiB, `tnl.json.sig` at 4 KiB);
+2. `trusted-keys.p7s` must be a valid seal over `trusted-keys.json`, made with one of the
+   **pinned certificates** (`seal_anchors`), and that certificate must be inside its validity
+   period at `now`; only then is `trusted-keys.json` parsed (its version is checked against the
+   floor and your `last_accepted_keys`; `threshold` must be between 1 and the number of
+   custodians);
 3. each custodian's key block is read and its v4 fingerprint is **recomputed** and compared
    with the listed one (a duplicate custodian is refused, by fingerprint and by key);
 4. `tnl.json.sig` must carry valid signatures by at least `threshold` **distinct custodian
@@ -557,8 +562,8 @@ authenticate):
 
 - The list authenticates the **operator** of each node, not the **content** it serves: a
   dishonest listed node can still serve another key for a DID or a forged accreditation,
-  and openvc will verify what it is given. The real root of the chain is the single anchor
-  key.
+  and openvc will verify what it is given. The real root of the chain is one key, the one in
+  the pinned seal certificate.
 - **Persistence is yours.** `last_accepted_list` and `last_accepted_keys` are required
   arguments so the obligation is in the signature, but `None` ("first run") is always
   passable, so the function cannot tell an honest `None` from a convenient one. What bounds
@@ -572,14 +577,29 @@ authenticate):
   `NodeListExpired`; a client that outlives its list must re-verify (a list issued more than
   300 s in the future is `NodeListNotYetValid`). Keep fetching about every hour, with
   `If-None-Match`; that part is yours too.
-- **The anchor.** `EUROPEUM_KEY_LIST_ANCHOR` is the key-list key as served on 2026-10-16
-  (fingerprint `ACCC82E5FC8902F114929481747CB65CFB7574F9`). What was checked is that the
-  fingerprint agrees across `tnl.ebsi.eu`, the public TNL repository and the hub
-  documentation, which are all Europeum's own channels; nothing independent confirms it.
-  Pass your own with `Anchor.from_public_key_block(armored)` after you have verified the key
-  out of band; never download it at runtime. Europeum has announced that a qualified
-  electronic seal will replace this key, at which point a shipped anchor stops verifying
-  new key lists and strict clients fail closed until they upgrade or override the anchor.
+- **The pin, and its expiry date.** `EUROPEUM_SEAL_ANCHORS` holds Europeum's seal certificate as
+  served on 2026-12-23 (SHA-256
+  `1E753EE0BE8AB9B09C78F5BB21D8277FA7119B6BF53482F61663261783DD5A2D`), valid until
+  **2027-10-29T13:18:03Z**. From that instant a release that pins only this certificate verifies
+  no list at all: one still sealed with it is `NodeListSealExpired`, and one sealed with its
+  successor is `NodeListSignatureError`. Upgrade to a release that pins the successor, or pass it
+  yourself in `seal_anchors` (below). Any one pin is enough, so both can be pinned ahead of the
+  change. A client that `for_nodes` built before that instant keeps working until its list's own
+  `expires`. Pin only a certificate you obtained and checked out of band, never one downloaded at
+  run time.
+  [EBSI node trust](EBSI-Node-Trust#getting-the-nodes) says what the shipped pin was checked
+  against, and that one of Europeum's own pages prints another fingerprint.
+- **What pinning leaves out.** The pin replaces the certification path, so openvc does not check
+  whether the certificate was **revoked**, nor its CA, nor the EU Trusted Lists, nor that the seal
+  is a *qualified* one. A time-stamp or a certificate inside the seal is not covered by the
+  signature: it is skipped and never believed. Of the pinned certificate only the key is judged:
+  RSA of 2048 to 8192 bits, not restricted to RSASSA-PSS, with an odd exponent of at least 3.
+- **A narrow seal profile, on purpose.** `trusted-keys.p7s` must be detached CMS `SignedData` in
+  DER at the CAdES baseline level B-B: one signer, SHA-256, RSA PKCS #1 v1.5, and the signed
+  attributes content-type, message-digest, signing-time and signing-certificate-v2, once each.
+  Anything else (another digest or algorithm, RSA-PSS, indefinite lengths, a second signer,
+  content inside the seal) is `CmsError`. A signed attribute of another type is ignored. If
+  Europeum changes the profile, strict clients fail closed until a release reads the new one.
 - **A narrow OpenPGP profile, on purpose.** OpenPGP v4, ECDSA over NIST P-256, SHA-256,
   binary signatures, old-format packet headers. Anything else (another curve or hash, a
   v5/v6 packet, a new-format header, an armored `.sig`) is `OpenPgpError`. In a signature
@@ -588,21 +608,45 @@ authenticate):
   subpacket in its unhashed area are refused rather than ignored. In a key block, a
   revocation or an expiration subpacket is refused; a self-signature or subkey binding is
   otherwise not interpreted (not verified, and an unknown critical subpacket in one is not
-  refused), because the key list's signature is what vouches for the custodian keys.
+  refused), because the key list's seal is what vouches for the custodian keys.
   GnuPG 2.5.24 agrees with the reader on the recorded chain, but this is not an equivalence:
   it also rejects a signature dated before its key was created and a custodian key whose
   self-signature lacks the signing flag, which the reader accepts. The cases are listed in
   [docs/audit/assurance.md](https://github.com/luisgf/openvc/blob/main/docs/audit/assurance.md)
   section 4.
 
+Watch the date of the pins you run with, and add a successor of your own when you need one
+before a release has it:
+
+```python
+from datetime import datetime, timezone
+
+from openvc_ebsi.nodes import EUROPEUM_SEAL_ANCHORS, SealAnchor
+
+last = max(EUROPEUM_SEAL_ANCHORS, key=lambda pin: pin.not_after)
+assert last.sha256 == "1e753ee0be8ab9b09c78f5bb21d8277fa7119b6bf53482f61663261783dd5a2d"
+assert last.not_after == datetime(2027, 10, 29, 13, 18, 3, tzinfo=timezone.utc)   # alert before
+
+# verify_node_list(..., seal_anchors=(*EUROPEUM_SEAL_ANCHORS, SealAnchor.from_certificate(pem)))
+```
+
 The errors are all `openvc_ebsi.errors.NodeListError` (an `EbsiError`):
 
 | Raised | When |
 |---|---|
-| `NodeListConfigError` | a bad argument: unknown environment, `now` missing, a `str` instead of bytes, a malformed `Accepted`, anchor, floor, `max_age` or `min_threshold` |
-| `NodeListMalformed` (`OpenPgpError`) | a size cap, JSON or schema rule, a duplicate or mislisted custodian; `OpenPgpError` for anything outside the OpenPGP profile |
-| `NodeListSignatureError` | a signature by an allowed key does not verify, or the key list is not signed by the anchor |
+| `NodeListConfigError` | a bad argument: unknown environment, `now` missing, a `str` instead of bytes, a malformed `Accepted`, `SealAnchor`, floor, `max_age` or `min_threshold`, not exactly one of `keys_seal` and `keys_sig` |
+| `NodeListMalformed` (`CmsError`, `OpenPgpError`) | a size cap, JSON or schema rule, a duplicate or mislisted custodian; `CmsError` for a seal outside the profile, `OpenPgpError` for anything outside the OpenPGP one |
+| `NodeListSignatureError` | the key list is not sealed by a pinned certificate, or the seal is over other bytes; or a custodian's signature does not verify |
+| `NodeListSealExpired` / `NodeListSealNotYetValid` | the seal is genuine, but the pinned certificate had expired at `now`, or starts more than 300 s after it. If your copy of the list is old, fetch it again first; if that does not help, upgrade or pin the successor |
 | `NodeListThresholdError` | fewer distinct custodians signed than `threshold`, or `threshold` is below `min_threshold` |
 | `NodeListRollback` | a version below its floor or your last accepted one, the same version with different bytes, or a `keysVersion` above the key list's version |
 | `NodeListExpired` / `NodeListNotYetValid` / `NodeListStale` | `now` at or after `expires`; `issued` more than 300 s ahead; `issued` older than `max_age` |
 | `NodeListEnvironmentMissing` | the verified list has no node for the requested environment |
+
+**Key lists signed with OpenPGP (deprecated).** Until December 2026 an OpenPGP key, the *key-list
+key*, signed `trusted-keys.json`. `verify_node_list` still takes such a signature, `keys_sig=` in
+place of `keys_seal=`, for an archived chain or a list of your own. It works only with an explicit
+`anchor=` (`Anchor.from_public_key_block(armored)`), emits a `DeprecationWarning`, and will be
+removed at the next MAJOR release together with `Anchor` and `EUROPEUM_KEY_LIST_ANCHOR`, the
+former default. The shipped floors still apply: to verify EBSI's own chain of October 2026 again
+you also need `list_floor=4` and `keys_floor=1`. Nothing falls back from the seal to this lane.

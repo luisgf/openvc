@@ -1191,14 +1191,14 @@ def _decoder_for(content_encoding: str | None, url: str) -> Any:
 
 TNL_HOST = "tnl.ebsi.eu"
 # The four documents the verifier of the Trusted Nodes List needs, in the order they are
-# fetched. The key-list key (`keylist-key.asc`) is NOT here and is never fetched at run time:
-# the publisher's rule is "never download the pinned key at runtime", and doing so would turn
-# the pin into trust-on-first-use of DNS and TLS.
-TNL_FILES = ("trusted-keys.json", "trusted-keys.json.sig", "tnl.json", "tnl.json.sig")
-# Proposed caps, not facts about the publisher: the JSON files are 7068 and 1811 bytes today
-# and the signature files a few hundred.
+# fetched. The seal certificate (`seal-cert.pem`) is NOT here and is never fetched at run time:
+# the publisher's rule is "never download this certificate automatically at runtime", and doing
+# so would turn the pin into trust-on-first-use of DNS and TLS.
+TNL_FILES = ("trusted-keys.json", "trusted-keys.p7s", "tnl.json", "tnl.json.sig")
+# Proposed caps, not facts about the publisher: on 2026-12-23 the JSON files are 7329 and 2410
+# bytes, the seal 2812 (its cap leaves room for a time-stamp token) and the signature file 266.
 TNL_MAX_BYTES: Mapping[str, int] = MappingProxyType({
-    "trusted-keys.json": 64 * 1024, "trusted-keys.json.sig": 4 * 1024,
+    "trusted-keys.json": 64 * 1024, "trusted-keys.p7s": 16 * 1024,
     "tnl.json": 64 * 1024, "tnl.json.sig": 4 * 1024})
 
 
@@ -1223,8 +1223,10 @@ def get_tnl_files(
 ) -> dict[str, BytesResponse]:
     """Fetch the four Trusted Nodes List documents from ``https://tnl.ebsi.eu/``.
 
-    **Returns unauthenticated bytes; verify them before use.** This function verifies
-    nothing, polls nothing, persists nothing and never fetches the pinned key-list key.
+    **Returns unauthenticated bytes; verify them before use**, with
+    :func:`openvc_ebsi.nodes.verify_node_list` (``trusted-keys.p7s`` is its ``keys_seal``).
+    This function verifies nothing, polls nothing, persists nothing and never fetches the
+    pinned seal certificate.
     It makes one request per file, in the order of :data:`TNL_FILES`, sharing one
     ``deadline_s`` (see :meth:`EbsiHttpClient.get_bytes` for what that bounds: the attempts,
     the sleeps and the body reads, **not** the wait for one response's headers), and is
@@ -1238,7 +1240,8 @@ def get_tnl_files(
     :func:`for_tnl` client. Only that client is built to keep no cookie: one you build
     yourself keeps whatever its cookie jar accepts, until the client policy of #317.
     *etags* maps a file name to the validator of the copy the caller holds (HTTP cache
-    state only; a key that is not a file name is an :class:`HttpError`): a 304 is then
+    state only; a key that is not in :data:`TNL_FILES` is an :class:`HttpError`, so drop one
+    stored for ``trusted-keys.json.sig``, which openvc fetched up to 1.39.0): a 304 is then
     ``BytesResponse(None, <that etag>)``, which means "re-use the bytes you stored and
     verify them again with a fresh ``now``".
     """

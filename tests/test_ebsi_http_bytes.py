@@ -923,7 +923,7 @@ def test_the_real_constructor_does_not_follow_redirects(build, method):
 # 9. get_tnl_files
 # --------------------------------------------------------------------------- #
 
-LIST_FILES = ["trusted-keys.json", "trusted-keys.json.sig", "tnl.json", "tnl.json.sig"]
+LIST_FILES = ["trusted-keys.json", "trusted-keys.p7s", "tnl.json", "tnl.json.sig"]
 
 
 def _list_body(request):
@@ -935,15 +935,15 @@ def test_the_helper_fetches_the_four_files_in_order_and_nothing_else(build):
     script = Script(_list_body)
     got = H.get_tnl_files(tnl_client(build, script, retry=FAST))
     assert script.urls == [f"https://tnl.ebsi.eu/{n}" for n in LIST_FILES]
-    assert not any("keylist-key" in u for u in script.urls)
+    assert not any("seal-cert" in u or "keylist-key" in u for u in script.urls)
     assert list(got) == LIST_FILES == list(H.TNL_FILES)
     for name in LIST_FILES:
         assert got[name] == H.BytesResponse(f"bytes of {name}\n".encode(), f'"etag-of-{name}"')
 
 
-def test_the_helper_never_names_the_pinned_key():
-    assert "keylist-key.asc" not in H.TNL_FILES
-    assert all("asc" not in name for name in H.TNL_FILES)
+def test_the_helper_never_names_the_pinned_certificate():
+    assert not {"seal-cert.pem", "keylist-key.asc"} & set(H.TNL_FILES)
+    assert not any(name.endswith((".pem", ".asc")) for name in H.TNL_FILES)
     assert set(H.TNL_MAX_BYTES) == set(H.TNL_FILES)
     with pytest.raises(TypeError):
         H.TNL_MAX_BYTES["tnl.json"] = 10 ** 9         # the caps are not a mutable global
@@ -986,14 +986,15 @@ def test_conditional_requests_per_file_and_a_304_maps_to_the_etag_that_was_sent(
     assert got["tnl.json"] == H.BytesResponse(None, '"v4"')
     assert got["trusted-keys.json"] == H.BytesResponse(None, 'W/"k1"')
     assert got["tnl.json.sig"].body == b"bytes of tnl.json.sig\n"
-    assert got["trusted-keys.json.sig"].not_modified is False
+    assert got["trusted-keys.p7s"].not_modified is False
     sent = {r.url.path.lstrip("/"): r.headers.get("if-none-match") for r in script.requests}
-    assert sent == {"trusted-keys.json": 'W/"k1"', "trusted-keys.json.sig": None,
+    assert sent == {"trusted-keys.json": 'W/"k1"', "trusted-keys.p7s": None,
                     "tnl.json": '"v4"', "tnl.json.sig": None}
 
 
 @pytest.mark.parametrize("etags", [
-    pytest.param({"keylist-key.asc": '"x"'}, id="the-pinned-key"),
+    pytest.param({"seal-cert.pem": '"x"'}, id="the-pinned-certificate"),
+    pytest.param({"trusted-keys.json.sig": '"x"'}, id="the-signature-the-seal-replaced"),
     pytest.param({"tnl.jsn": '"x"'}, id="typo"),
     pytest.param({"TNL.JSON": '"x"'}, id="case"),
     pytest.param({"tnl.json": '"x"', "other": '"y"'}, id="one-good-one-unknown"),
@@ -1010,13 +1011,13 @@ def test_bad_etags_are_refused_before_any_request(build, etags):
 
 def test_the_helper_is_all_or_nothing_and_names_the_file(build):
     def handler(request):
-        if request.url.path == "/trusted-keys.json.sig":
+        if request.url.path == "/trusted-keys.p7s":
             return R(404)
         return _list_body(request)
     script = Script(handler)
     exc = expect(H.HttpNotFound, H.get_tnl_files, tnl_client(build, script, retry=FAST))
-    assert "trusted-keys.json.sig" in str(exc)
-    assert exc.url == "https://tnl.ebsi.eu/trusted-keys.json.sig"
+    assert "trusted-keys.p7s" in str(exc)
+    assert exc.url == "https://tnl.ebsi.eu/trusted-keys.p7s"
     assert script.n == 2                              # the third file was never asked for
 
 
@@ -1032,23 +1033,34 @@ def test_a_failure_on_the_last_file_keeps_its_class_and_returns_nothing(build, s
     assert "tnl.json.sig" in str(exc)
 
 
-def test_a_body_over_the_per_file_cap_is_refused_and_names_the_file(build):
+CAPS = {"trusted-keys.json": 65536, "trusted-keys.p7s": 16384, "tnl.json": 65536,
+        "tnl.json.sig": 4096}
+
+
+@pytest.mark.parametrize("name", LIST_FILES)
+def test_a_body_over_the_per_file_cap_is_refused_and_names_the_file(build, name):
     def handler(request):
-        if request.url.path == "/tnl.json.sig":
-            return R(200, b"x" * (4 * 1024 + 1))
+        if request.url.path == f"/{name}":
+            return R(200, b"x" * (CAPS[name] + 1))
         return _list_body(request)
     exc = expect(H.HttpError, H.get_tnl_files, tnl_client(build, Script(handler), retry=FAST))
-    assert "tnl.json.sig" in str(exc) and exc.status == 200
+    assert exc.url == f"https://tnl.ebsi.eu/{name}" and exc.status == 200
 
 
-def test_the_list_json_files_may_be_larger_than_the_signature_files(build):
+def test_each_file_may_be_as_large_as_its_own_cap(build):
     def handler(request):
-        size = 64 * 1024 if request.url.path.endswith(".json") else 4 * 1024
-        return R(200, b"x" * size)
+        return R(200, b"x" * CAPS[request.url.path.lstrip("/")])
     got = H.get_tnl_files(tnl_client(build, Script(handler), retry=FAST))
-    assert {n: len(r.body) for n, r in got.items()} == {
-        "trusted-keys.json": 65536, "trusted-keys.json.sig": 4096,
-        "tnl.json": 65536, "tnl.json.sig": 4096}
+    assert {n: len(r.body) for n, r in got.items()} == CAPS
+
+
+def test_the_caps_agree_with_the_verifiers():
+    """A body the client delivers is never one the verifier refuses for its size alone."""
+    from openvc_ebsi import _cms, _openpgp, nodes
+    assert H.TNL_MAX_BYTES["trusted-keys.p7s"] == _cms.MAX_SEAL_BYTES
+    assert H.TNL_MAX_BYTES["tnl.json.sig"] == _openpgp.MAX_SIGNATURE_FILE_BYTES
+    assert H.TNL_MAX_BYTES["trusted-keys.json"] <= nodes.MAX_KEYS_BYTES
+    assert H.TNL_MAX_BYTES["tnl.json"] <= nodes.MAX_LIST_BYTES
 
 
 def test_the_deadline_is_shared_by_the_four_requests(build, monkeypatch):
@@ -1112,6 +1124,17 @@ def test_without_a_client_the_helper_builds_a_tnl_client_and_closes_it(monkeypat
     assert list(got) == LIST_FILES and script.n == 4
     assert len(made) == 1 and made[0].is_closed
     assert script.requests[0].headers["user-agent"] == f"openvc-core/{__version__}"
+
+
+def test_without_a_client_the_helper_passes_the_etags_and_the_deadline_on(monkeypatch):
+    real = httpx.Client
+    script = Script(_list_body)
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(script), **kw))
+    H.get_tnl_files(etags={"tnl.json": '"v4"'})
+    assert [r.headers.get("if-none-match") for r in script.requests] == [None, None, '"v4"', None]
+    expect(H.HttpError, H.get_tnl_files, deadline_s=0)
+    assert script.n == 4                              # the bad deadline sent nothing
 
 
 def test_the_helper_does_not_poll_or_persist(build):

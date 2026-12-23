@@ -1,8 +1,8 @@
 {
-  "version": 4,
-  "keysVersion": 1,
-  "issued": "2026-10-06T13:33:18Z",
-  "expires": "2027-01-04T13:33:18Z",
+  "version": 5,
+  "keysVersion": 3,
+  "issued": "2026-12-17T13:03:22Z",
+  "expires": "2027-03-17T13:03:22Z",
   "environments": {
     "pilot": [
       {
@@ -138,11 +138,6 @@
         "organisation": "General Secretary for Digital Administration (SGAD)"
       },
       {
-        "url": "https://api-preprod.ebsi.iti.gr",
-        "country": "GR",
-        "organisation": "Centre of Research & Technology - Hellas (CERTH)"
-      },
-      {
         "url": "https://api-preprod.ebsi.edelivery.lt",
         "country": "LT",
         "organisation": "eDelivery LT"
@@ -151,6 +146,11 @@
         "url": "https://api-preprod.ebsi.fnmt.es",
         "country": "ES",
         "organisation": "National Mint / FNMT"
+      },
+      {
+        "url": "https://api-preprod.ebsi.nic.cz",
+        "country": "CZ",
+        "organisation": "CZ.NIC, z. s. p. o."
       },
       {
         "url": "https://api-preprod.ebsi.node0.veloxoft.com",
@@ -166,6 +166,11 @@
         "url": "https://api-preprod.ebsi.node1.nask.pl",
         "country": "PL",
         "organisation": "Research and Academic Computer Network (NASK)"
+      },
+      {
+        "url": "https://api-preprod.ebsi.stsisp.ro",
+        "country": "RO",
+        "organisation": "The Special Telecommunications Service"
       },
       {
         "url": "https://api-preprod.ebsi.incm.pt",
@@ -188,6 +193,11 @@
         "url": "https://api.ebsi.edelivery.lt",
         "country": "LT",
         "organisation": "eDelivery LT"
+      },
+      {
+        "url": "https://api.ebsi.nic.cz",
+        "country": "CZ",
+        "organisation": "CZ.NIC, z. s. p. o."
       },
       {
         "url": "https://api.ebsi.uefiscdi.ro",

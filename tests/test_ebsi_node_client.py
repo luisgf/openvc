@@ -82,7 +82,6 @@ from openvc_ebsi.node_client import (  # noqa: E402
     random_order,
 )
 from openvc_ebsi.nodes import (  # noqa: E402
-    EUROPEUM_KEY_LIST_ANCHOR,
     Accepted,
     Node,
     VerifiedNodeList,
@@ -1789,15 +1788,14 @@ def test_golden_two_recorded_nodes_fail_over_with_their_own_hosts_in_every_link(
 
 def test_golden_end_to_end_from_the_recorded_list_to_a_run(rig):
     tnl = FIX / "tnl"
-    now = datetime(2026, 10, 16, 12, 0, 0, tzinfo=UTC)                 # inside the list's window
+    now = datetime(2026, 12, 23, 12, 0, 0, tzinfo=UTC)                 # inside the list's window
     result = verify_node_list(
         tnl=(tnl / "tnl.json").read_bytes(), tnl_sig=(tnl / "tnl.json.sig").read_bytes(),
         keys=(tnl / "trusted-keys.json").read_bytes(),
-        keys_sig=(tnl / "trusted-keys.json.sig").read_bytes(), environment="preprod",
-        now=now, last_accepted_list=None, last_accepted_keys=None,
-        anchor=EUROPEUM_KEY_LIST_ANCHOR)
-    assert result.expires == datetime(2027, 1, 4, 13, 33, 18, tzinfo=UTC)
-    assert len(result.nodes) == 12 and result.environment == "preprod"
+        keys_seal=(tnl / "trusted-keys.p7s").read_bytes(), environment="preprod",
+        now=now, last_accepted_list=None, last_accepted_keys=None)
+    assert result.expires == datetime(2027, 3, 17, 13, 3, 22, tzinfo=UTC)
+    assert len(result.nodes) == 13 and result.environment == "preprod"
     assert GRNET in {n.origin for n in result.nodes}
 
     net = Net(default=node(read=lambda r: R(200, json={"node": r.url.host})))

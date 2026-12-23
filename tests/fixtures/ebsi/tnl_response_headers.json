@@ -1,28 +1,28 @@
 {
   "recording": {
     "host": "tnl.ebsi.eu",
-    "recorded_at": "2026-10-16T16:15:16Z",
-    "client": "openvc-core/1.36.0, EbsiHttpClient via for_tnl(), one attempt per request",
+    "recorded_at": "2026-12-23T09:50:40Z",
+    "client": "openvc-core/1.39.0, EbsiHttpClient via for_tnl(), one attempt per request",
     "requests": 8,
     "method": "GET",
     "tls_verification": true,
     "redirects_followed": false,
     "request_headers": {
-      "User-Agent": "openvc-core/1.36.0",
+      "User-Agent": "openvc-core/1.39.0",
       "Accept": "*/*",
       "Accept-Encoding": "identity",
       "If-None-Match": "conditional round only: the ETag just received, verbatim"
     },
-    "stored": "status, the headers named in issue #320, header names, body length and SHA-256 of each 200; never the bodies (those are the fixtures of #319)"
+    "stored": "status, the headers named in issue #320, header names, body length and SHA-256 of each 200; never the bodies (those are the fixtures under tnl/)"
   },
   "unconditional": {
     "trusted-keys.json": {
       "status": 200,
       "headers": {
         "cache-control": "public, max-age=300, must-revalidate",
-        "content-length": "1811",
+        "content-length": "2410",
         "content-type": "application/json; charset=utf-8",
-        "etag": "\"2e0f5f1bca81acebb602786137021f86a6a41fa4d6bfa40686c7dc37211f22ea\"",
+        "etag": "\"82204989359a6c7b0482c6ccc9e82e2707ac728051cc85d3701f961a7f01a70f\"",
         "vary": "Origin"
       },
       "header_names": [
@@ -34,16 +34,16 @@
         "vary"
       ],
       "set_cookie_present": false,
-      "body_length": 1811,
-      "body_sha256": "2e0f5f1bca81acebb602786137021f86a6a41fa4d6bfa40686c7dc37211f22ea"
+      "body_length": 2410,
+      "body_sha256": "82204989359a6c7b0482c6ccc9e82e2707ac728051cc85d3701f961a7f01a70f"
     },
-    "trusted-keys.json.sig": {
+    "trusted-keys.p7s": {
       "status": 200,
       "headers": {
         "cache-control": "public, max-age=300, must-revalidate",
-        "content-length": "147",
-        "content-type": "application/pgp-signature",
-        "etag": "\"db1200d9f8d2cfeb8a47e9960245be3457d47c9ae94de850b61926cc2e2ceff0\"",
+        "content-length": "2812",
+        "content-type": "application/pkcs7-signature",
+        "etag": "\"3cf7e1baf213c4f41a217d84e7d4900de9668dd2c3a1d0c10d69295a442f7900\"",
         "vary": "Origin"
       },
       "header_names": [
@@ -55,16 +55,16 @@
         "vary"
       ],
       "set_cookie_present": false,
-      "body_length": 147,
-      "body_sha256": "db1200d9f8d2cfeb8a47e9960245be3457d47c9ae94de850b61926cc2e2ceff0"
+      "body_length": 2812,
+      "body_sha256": "3cf7e1baf213c4f41a217d84e7d4900de9668dd2c3a1d0c10d69295a442f7900"
     },
     "tnl.json": {
       "status": 200,
       "headers": {
         "cache-control": "public, max-age=300, must-revalidate",
-        "content-length": "7068",
+        "content-length": "7329",
         "content-type": "application/json; charset=utf-8",
-        "etag": "\"ebff3ba5b210806d1bd0b302222d81e383312b3cdf068525a143d7a2a7d2fcb1\"",
+        "etag": "\"61b914cb873041fbbd9ec08aa7fe554f7248a6a35f7d3e1f32063089d6b29c35\"",
         "vary": "Origin"
       },
       "header_names": [
@@ -76,8 +76,8 @@
         "vary"
       ],
       "set_cookie_present": false,
-      "body_length": 7068,
-      "body_sha256": "ebff3ba5b210806d1bd0b302222d81e383312b3cdf068525a143d7a2a7d2fcb1"
+      "body_length": 7329,
+      "body_sha256": "61b914cb873041fbbd9ec08aa7fe554f7248a6a35f7d3e1f32063089d6b29c35"
     },
     "tnl.json.sig": {
       "status": 200,
@@ -85,7 +85,7 @@
         "cache-control": "public, max-age=300, must-revalidate",
         "content-length": "266",
         "content-type": "application/pgp-signature",
-        "etag": "\"1d0438b2c82493786cd026a74db9b6b8f7d6c300b124cab00781ef639c1f7ff5\"",
+        "etag": "\"8ef48054d6de0fd80a9dfa6244644c7c3245ac08cb229c07c704bd5b21169d25\"",
         "vary": "Origin"
       },
       "header_names": [
@@ -98,7 +98,7 @@
       ],
       "set_cookie_present": false,
       "body_length": 266,
-      "body_sha256": "1d0438b2c82493786cd026a74db9b6b8f7d6c300b124cab00781ef639c1f7ff5"
+      "body_sha256": "8ef48054d6de0fd80a9dfa6244644c7c3245ac08cb229c07c704bd5b21169d25"
     }
   },
   "conditional": {
@@ -106,7 +106,7 @@
       "status": 304,
       "headers": {
         "cache-control": "public, max-age=300, must-revalidate",
-        "etag": "\"2e0f5f1bca81acebb602786137021f86a6a41fa4d6bfa40686c7dc37211f22ea\"",
+        "etag": "\"82204989359a6c7b0482c6ccc9e82e2707ac728051cc85d3701f961a7f01a70f\"",
         "vary": "Origin"
       },
       "header_names": [
@@ -119,11 +119,11 @@
       "body_length": null,
       "body_sha256": null
     },
-    "trusted-keys.json.sig": {
+    "trusted-keys.p7s": {
       "status": 304,
       "headers": {
         "cache-control": "public, max-age=300, must-revalidate",
-        "etag": "\"db1200d9f8d2cfeb8a47e9960245be3457d47c9ae94de850b61926cc2e2ceff0\"",
+        "etag": "\"3cf7e1baf213c4f41a217d84e7d4900de9668dd2c3a1d0c10d69295a442f7900\"",
         "vary": "Origin"
       },
       "header_names": [
@@ -140,7 +140,7 @@
       "status": 304,
       "headers": {
         "cache-control": "public, max-age=300, must-revalidate",
-        "etag": "\"ebff3ba5b210806d1bd0b302222d81e383312b3cdf068525a143d7a2a7d2fcb1\"",
+        "etag": "\"61b914cb873041fbbd9ec08aa7fe554f7248a6a35f7d3e1f32063089d6b29c35\"",
         "vary": "Origin"
       },
       "header_names": [
@@ -157,7 +157,7 @@
       "status": 304,
       "headers": {
         "cache-control": "public, max-age=300, must-revalidate",
-        "etag": "\"1d0438b2c82493786cd026a74db9b6b8f7d6c300b124cab00781ef639c1f7ff5\"",
+        "etag": "\"8ef48054d6de0fd80a9dfa6244644c7c3245ac08cb229c07c704bd5b21169d25\"",
         "vary": "Origin"
       },
       "header_names": [

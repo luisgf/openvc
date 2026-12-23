@@ -2,22 +2,28 @@
 tests/test_ebsi_tnl_golden.py — the Trusted Nodes List verifier against the REAL chain
 (issue #319, ADR-0009 D2/D3).
 
-The five artifacts under tests/fixtures/ebsi/tnl/ were recorded byte-for-byte from
-https://tnl.ebsi.eu on 2026-10-16 (see the README there). They are the drift alarm: the
-reader and the verifier must accept exactly what Europeum signed and reject every
-variation of it. Everything that needs a DIFFERENT signed document (rollback after a
-rotation, thresholds other than 2-of-2, hostile key blocks) is in
-test_ebsi_tnl_synthetic.py, whose in-memory OpenPGP writer is deliberately not shared.
+The artifacts under tests/fixtures/ebsi/tnl/ were recorded byte-for-byte from
+https://tnl.ebsi.eu (see the README there). They are the drift alarm: the readers and the
+verifier must accept exactly what Europeum signed and reject every variation of it.
+Everything that needs a DIFFERENT signed document (rollback after a rotation, other
+thresholds, hostile key blocks) is in test_ebsi_tnl_synthetic.py, and everything about the
+qualified seal over the key list (its CMS reader, the pins, their dates) in
+test_ebsi_tnl_seal.py; their in-memory writers are deliberately not shared.
 
-Every test pins ``now`` inside the list's window (issued 2026-10-06T13:33:18Z, expires
-2027-01-04T13:33:18Z) or injects its own: nothing reads the wall clock, so this suite does
-not go red when the recorded list expires.
+Two recorded chains: the current one (2026-12-23: node list version 5, key list version 3
+under Europeum's qualified seal), which ``_verify`` checks, and the one of 2026-10-16 (node
+list version 4, key list version 1 under the OpenPGP key Europeum has retired), which
+``_verify_old`` checks through the deprecated ``keys_sig=`` lane.
+
+Every test pins ``now`` inside its list's window or injects its own: nothing reads the wall
+clock, so this suite does not go red when a recorded list expires.
 """
 from __future__ import annotations
 
 import hashlib
 import importlib
 import sys
+import warnings
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -26,9 +32,10 @@ import pytest
 
 from openvc import _json
 from openvc.errors import OpenvcError
-from openvc_ebsi import _openpgp
+from openvc_ebsi import _cms, _openpgp
 from openvc_ebsi import nodes as nodes_mod
 from openvc_ebsi.errors import (
+    CmsError,
     EbsiError,
     NodeListConfigError,
     NodeListEnvironmentMissing,
@@ -37,6 +44,8 @@ from openvc_ebsi.errors import (
     NodeListMalformed,
     NodeListNotYetValid,
     NodeListRollback,
+    NodeListSealExpired,
+    NodeListSealNotYetValid,
     NodeListSignatureError,
     NodeListStale,
     NodeListThresholdError,
@@ -44,6 +53,7 @@ from openvc_ebsi.errors import (
 )
 from openvc_ebsi.nodes import (
     EUROPEUM_KEY_LIST_ANCHOR,
+    EUROPEUM_SEAL_ANCHORS,
     KEYS_VERSION_FLOOR,
     LIST_VERSION_FLOOR,
     Accepted,
@@ -53,16 +63,28 @@ from openvc_ebsi.nodes import (
 
 FIX = Path(__file__).parent / "fixtures" / "ebsi" / "tnl"
 
-ISSUED = datetime(2026, 10, 6, 13, 33, 18, tzinfo=timezone.utc)
-EXPIRES = datetime(2027, 1, 4, 13, 33, 18, tzinfo=timezone.utc)
-NOW = datetime(2026, 10, 16, 12, 0, 0, tzinfo=timezone.utc)
+ISSUED = datetime(2026, 12, 17, 13, 3, 22, tzinfo=timezone.utc)
+EXPIRES = datetime(2027, 3, 17, 13, 3, 22, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+OLD_NOW = datetime(2026, 10, 16, 12, 0, 0, tzinfo=timezone.utc)
+OLD_EXPIRES = datetime(2027, 1, 4, 13, 33, 18, tzinfo=timezone.utc)
 SECOND = timedelta(seconds=1)
 
 SHA256 = {
-    "tnl.json": "ebff3ba5b210806d1bd0b302222d81e383312b3cdf068525a143d7a2a7d2fcb1",
-    "tnl.json.sig": "1d0438b2c82493786cd026a74db9b6b8f7d6c300b124cab00781ef639c1f7ff5",
-    "trusted-keys.json": "2e0f5f1bca81acebb602786137021f86a6a41fa4d6bfa40686c7dc37211f22ea",
-    "trusted-keys.json.sig": "db1200d9f8d2cfeb8a47e9960245be3457d47c9ae94de850b61926cc2e2ceff0",
+    # as served on 2026-12-23
+    "tnl.json": "61b914cb873041fbbd9ec08aa7fe554f7248a6a35f7d3e1f32063089d6b29c35",
+    "tnl.json.sig": "8ef48054d6de0fd80a9dfa6244644c7c3245ac08cb229c07c704bd5b21169d25",
+    "trusted-keys.json": "82204989359a6c7b0482c6ccc9e82e2707ac728051cc85d3701f961a7f01a70f",
+    "trusted-keys.p7s": "3cf7e1baf213c4f41a217d84e7d4900de9668dd2c3a1d0c10d69295a442f7900",
+    "seal-cert.pem": "f6940246eccad130dca3261078e1cdb4ebd84b6091fd60b84db85aa6fbdf9a38",
+    # the first sealed key list, from the repository's history
+    "trusted-keys.v2.json": "c2725d37887cb383136823356c665b08671fa1394e015239b3877260d9d6d2e8",
+    "trusted-keys.v2.p7s": "c7e49d261e714f2d7becf9cee331ca03bd3cdb4a09582eb353071cdf317691a7",
+    # as served on 2026-10-16, before the seal
+    "tnl.v4.json": "ebff3ba5b210806d1bd0b302222d81e383312b3cdf068525a143d7a2a7d2fcb1",
+    "tnl.v4.json.sig": "1d0438b2c82493786cd026a74db9b6b8f7d6c300b124cab00781ef639c1f7ff5",
+    "trusted-keys.v1.json": "2e0f5f1bca81acebb602786137021f86a6a41fa4d6bfa40686c7dc37211f22ea",
+    "trusted-keys.v1.json.sig": "db1200d9f8d2cfeb8a47e9960245be3457d47c9ae94de850b61926cc2e2ceff0",
     "keylist-key.asc": "a222771cb519abd48df677519caa7c3614219b9a15885c6ca232ad05f65908e5",
     "tnl.v3.json": "62dc15d78416c15093f64314e99a841e00dac3e7e1c5f12e414e794e84e33b60",
     "tnl.v3.json.sig": "d130f29387bb55c4a57a73e17ea532b8f0867127043c5c52c2bdef423d436105",
@@ -74,17 +96,39 @@ def _read(name: str) -> bytes:
 
 
 TNL, TNL_SIG = _read("tnl.json"), _read("tnl.json.sig")
-KEYS, KEYS_SIG = _read("trusted-keys.json"), _read("trusted-keys.json.sig")
+KEYS, SEAL = _read("trusted-keys.json"), _read("trusted-keys.p7s")
+OLD_TNL, OLD_TNL_SIG = _read("tnl.v4.json"), _read("tnl.v4.json.sig")
+OLD_KEYS, KEYS_SIG = _read("trusted-keys.v1.json"), _read("trusted-keys.v1.json.sig")
 ASC = _read("keylist-key.asc")
 FIRST_SIG_PACKET = 2 + TNL_SIG[1]            # old format, 1-octet length: 117 + 2 bytes
 
 
 def _verify(**over: Any):
     args: dict[str, Any] = dict(
-        tnl=TNL, tnl_sig=TNL_SIG, keys=KEYS, keys_sig=KEYS_SIG, environment="prod",
+        tnl=TNL, tnl_sig=TNL_SIG, keys=KEYS, keys_seal=SEAL, environment="prod",
         now=NOW, last_accepted_list=None, last_accepted_keys=None)
     args.update(over)
-    return verify_node_list(**args)
+    with warnings.catch_warnings():                    # the current lane never warns
+        warnings.simplefilter("error")
+        return verify_node_list(**args)
+
+
+def _verify_old(**over: Any):
+    """The chain of 2026-10-16 through the deprecated lane, with everything that lane needs
+    spelled out: the retired key as an explicit anchor, and both floors lowered."""
+    args: dict[str, Any] = dict(
+        tnl=OLD_TNL, tnl_sig=OLD_TNL_SIG, keys=OLD_KEYS, keys_sig=KEYS_SIG,
+        anchor=EUROPEUM_KEY_LIST_ANCHOR, environment="prod", now=OLD_NOW,
+        last_accepted_list=None, last_accepted_keys=None, list_floor=4, keys_floor=1)
+    args.update(over)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return verify_node_list(**args)
+
+
+def _verify_with(which: str, data: bytes):
+    """The lane that reads the signature file *which*, with *data* in its place."""
+    return (_verify if which == "tnl_sig" else _verify_old)(**{which: data})
 
 
 def _flip(data: bytes, index: int, bit: int = 0) -> bytes:
@@ -122,24 +166,24 @@ def test_fixture_bytes_are_the_recorded_bytes(name: str) -> None:
 def test_real_chain_verifies_for_all_three_environments() -> None:
     counts = {}
     host_sets = {}
-    for env, expected in (("pilot", 23), ("preprod", 12), ("prod", 10)):
+    for env, expected in (("pilot", 23), ("preprod", 13), ("prod", 11)):
         result = _verify(environment=env)
         assert result.environment == env
-        assert (result.version, result.keys_version) == (4, 1)
+        assert (result.version, result.keys_version) == (5, 3)
         assert result.issued == ISSUED and result.expires == EXPIRES
         assert result.issued.utcoffset() == timedelta(0)
         assert len(result.nodes) == expected
         assert len(result.hosts) == expected              # no duplicate host inside
         assert all(n.origin == f"https://{n.host}" for n in result.nodes)
-        assert result.accepted_list == Accepted(4, SHA256["tnl.json"])
-        assert result.accepted_keys == Accepted(1, SHA256["trusted-keys.json"])
+        assert result.accepted_list == Accepted(5, SHA256["tnl.json"])
+        assert result.accepted_keys == Accepted(3, SHA256["trusted-keys.json"])
         counts[env] = len(result.nodes)
         host_sets[env] = result.hosts
-    assert sum(counts.values()) == 45
+    assert sum(counts.values()) == 47
     assert not (host_sets["pilot"] & host_sets["preprod"])
     assert not (host_sets["pilot"] & host_sets["prod"])
     assert not (host_sets["preprod"] & host_sets["prod"])
-    # none of the 45 hosts is under ebsi.eu (ADR-0009 Option E: a suffix rule fails)
+    # none of the 47 hosts is under ebsi.eu (ADR-0009 Option E: a suffix rule fails)
     assert not any(h.endswith(".ebsi.eu") for hs in host_sets.values() for h in hs)
 
 
@@ -161,52 +205,61 @@ def test_result_is_equal_for_equal_inputs_and_immutable() -> None:
         a.nodes[0].host = "x"                               # type: ignore[misc]
 
 
-def test_anchor_equals_the_recorded_key_list_key() -> None:
-    key = _openpgp.read_public_key_block(ASC.decode("ascii"))
-    assert key.fingerprint == "ACCC82E5FC8902F114929481747CB65CFB7574F9"
-    assert (EUROPEUM_KEY_LIST_ANCHOR.fingerprint, EUROPEUM_KEY_LIST_ANCHOR.curve,
-            EUROPEUM_KEY_LIST_ANCHOR.public_point) == (key.fingerprint, key.curve, key.point)
-    assert Anchor.from_public_key_block(ASC) == EUROPEUM_KEY_LIST_ANCHOR
-    assert Anchor.from_public_key_block(ASC.decode("ascii")) == EUROPEUM_KEY_LIST_ANCHOR
-
-
-def test_custodian_fingerprints_recomputed_from_the_blocks_equal_the_listed_ones() -> None:
-    listed = _json.loads(KEYS)
-    assert listed["threshold"] == 2 and listed["version"] == 1 and len(listed["keys"]) == 2
+@pytest.mark.parametrize("raw,version,count", [
+    (KEYS, 3, 3), (_read("trusted-keys.v2.json"), 2, 2), (OLD_KEYS, 1, 2)])
+def test_custodian_fingerprints_recomputed_from_the_blocks_equal_the_listed_ones(
+        raw: bytes, version: int, count: int) -> None:
+    listed = _json.loads(raw)
+    assert (listed["version"], listed["threshold"], len(listed["keys"])) == (version, 2, count)
     for entry in listed["keys"]:
         key = _openpgp.read_public_key_block(entry["publicKey"])
         assert key.fingerprint == entry["fingerprint"]
         assert key.curve == "P-256" and len(key.point) == 65
 
 
+def test_a_recorded_custodian_block_has_two_empty_lines_after_begin() -> None:
+    """The third custodian of key list version 3: valid armor for GnuPG, and refused by the
+    reader until 1.40.0 allowed more than one empty line there, which alone would have kept
+    the whole list from verifying."""
+    blocks = [entry["publicKey"].split("\n") for entry in _json.loads(KEYS)["keys"]]
+    assert [block[1:4].count("") for block in blocks] == [1, 1, 2]
+
+
+def test_two_of_the_three_custodians_signed_the_recorded_list() -> None:
+    listed = [entry["fingerprint"] for entry in _json.loads(KEYS)["keys"]]
+    signers = {sig.signer for sig in _openpgp.read_signatures(TNL_SIG)}
+    assert signers == set(listed[:2])                 # threshold 2 of 3: no longer unanimity
+
+
 def test_the_shipped_floors_do_not_exceed_what_ebsi_published() -> None:
     # a floor can only reject: a careless bump past the recorded versions must fail here,
     # not ship as an outage
-    assert LIST_VERSION_FLOOR <= 4
-    assert KEYS_VERSION_FLOOR <= 1
+    assert LIST_VERSION_FLOOR <= 5
+    assert KEYS_VERSION_FLOOR <= 3
     assert _verify() is not None      # and the defaults accept the recorded chain
 
 
 def test_the_real_signatures_include_high_s_values() -> None:
-    # OpenPGP has no low-s rule; two of the three recorded signatures have s above n/2,
-    # so a "canonical s" check would reject real signatures
+    # OpenPGP has no low-s rule; some of the recorded signatures have s above n/2, so a
+    # "canonical s" check would reject real signatures
     n = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
-    sigs = _openpgp.read_signatures(TNL_SIG) + _openpgp.read_signatures(KEYS_SIG)
-    assert sum(sig.s > n // 2 for sig in sigs) >= 1
+    sigs = [sig for data in (TNL_SIG, OLD_TNL_SIG, KEYS_SIG)
+            for sig in _openpgp.read_signatures(data)]
+    assert len(sigs) == 5 and sum(sig.s > n // 2 for sig in sigs) >= 1
 
 
 def test_older_real_list_has_a_different_node_shape_and_fails_closed() -> None:
     """Version 3 (issued 2026-10-05) is a real, validly signed list whose nodes are bare
     URL strings, the shape the hub's loader expects (ADR-0009, 'What to watch'); version 4
-    switched to {url, country, organisation} objects. Its signatures verify, so the shape
-    is what stops it."""
+    switched to {url, country, organisation} objects. Its signatures verify, even under the
+    current key list, which kept both signers, so the shape is what stops it."""
     v3, v3_sig = _read("tnl.v3.json"), _read("tnl.v3.json.sig")
     custodians = {}
     for entry in _json.loads(KEYS)["keys"]:
         key = _openpgp.read_public_key_block(entry["publicKey"])
         custodians[key.fingerprint] = key
     signers = _openpgp.verified_signers(_openpgp.read_signatures(v3_sig), v3, custodians)
-    assert signers == frozenset(custodians)
+    assert len(signers) == 2 and signers < frozenset(custodians)
     for floor in (LIST_VERSION_FLOOR, 1):
         with pytest.raises(NodeListMalformed, match="exactly the members"):
             _verify(tnl=v3, tnl_sig=v3_sig, list_floor=floor)
@@ -241,9 +294,10 @@ def test_one_flipped_bit_in_tnl_json_is_a_signature_error(where: str) -> None:
 
 @pytest.mark.parametrize("where", ["first", "middle", "last"])
 def test_one_flipped_bit_in_trusted_keys_json_is_a_signature_error(where: str) -> None:
-    index = {"first": 0, "middle": len(KEYS) // 2, "last": len(KEYS) - 1}[where]
-    with pytest.raises(NodeListSignatureError):
-        _verify(keys=_flip(KEYS, index))
+    for verify, keys in ((_verify, KEYS), (_verify_old, OLD_KEYS)):
+        index = {"first": 0, "middle": len(keys) // 2, "last": len(keys) - 1}[where]
+        with pytest.raises(NodeListSignatureError):
+            verify(keys=_flip(keys, index))
 
 
 def test_an_appended_newline_is_a_signature_error_for_both_documents() -> None:
@@ -263,7 +317,7 @@ def test_one_flipped_bit_inside_a_signature_is_a_signature_error(which: str, fie
     index = {"s": loc["s"] + 5, "r": loc["r"] + 5, "prefix": loc["prefix"] + 1,
              "hashed": loc["hashed"] + 23 + 4}[field]
     with pytest.raises(NodeListSignatureError):
-        _verify(**{which: _flip(sig_file, index, 3)})
+        _verify_with(which, _flip(sig_file, index, 3))
 
 
 def test_the_s_flip_gets_past_the_digest_prefix_check() -> None:
@@ -296,7 +350,7 @@ def test_a_high_s_malleation_of_a_good_signature_still_verifies_identically() ->
     patched += KEYS_SIG[loc["s"] + s_len:]
     patched = patched[:1] + bytes([len(patched) - 2]) + patched[2:]
     assert patched != KEYS_SIG
-    assert _verify(keys_sig=patched) == _verify()
+    assert _verify_old(keys_sig=patched) == _verify_old()
 
 
 def test_the_unhashed_area_is_malleable_and_changes_nothing() -> None:
@@ -335,14 +389,14 @@ def test_a_critical_bit_in_the_unhashed_area_rejects_the_file_as_gpg_does(
     edited[area + 1] ^= 0xFF
     assert edited[area + 1] == 0xEF
     with pytest.raises(OpenPgpError, match="critical subpacket .* unhashed area") as info:
-        _verify(**{which: bytes(edited)})
+        _verify_with(which, bytes(edited))
     assert type(info.value) is OpenPgpError
 
 
 def test_the_recorded_signatures_each_carry_one_creation_time() -> None:
     """The recorded signatures satisfy the rule the reader enforces (RFC 4880 section
     5.2.3.4): exactly one hashed creation-time subpacket of 4 octets."""
-    for sig_file in (TNL_SIG, KEYS_SIG):
+    for sig_file in (TNL_SIG, OLD_TNL_SIG, KEYS_SIG):
         for sig in _openpgp.read_signatures(sig_file):
             assert sig.signer is not None
             hashed_len = int.from_bytes(sig.suffix[4:6], "big")
@@ -351,20 +405,17 @@ def test_the_recorded_signatures_each_carry_one_creation_time() -> None:
             assert kinds.count((2, 4)) == 1 and [k for k, _n in kinds].count(2) == 1
 
 
-def test_a_replaced_anchor_is_a_signature_error() -> None:
-    other = _openpgp.read_public_key_block(_json.loads(KEYS)["keys"][0]["publicKey"])
-    wrong = Anchor(other.fingerprint, other.curve, other.point)
-    with pytest.raises(NodeListSignatureError):
-        _verify(anchor=wrong)
-
-
 def test_the_wrong_file_for_a_signature_is_rejected_with_the_right_class() -> None:
-    with pytest.raises(NodeListSignatureError):                     # custodian sigs for keys
-        _verify(keys_sig=TNL_SIG)
-    with pytest.raises(NodeListSignatureError):                     # swapped documents
+    for not_a_seal in (TNL_SIG, KEYS_SIG, KEYS, _read("seal-cert.pem")):
+        with pytest.raises(CmsError) as info:
+            _verify(keys_seal=not_a_seal)
+        assert type(info.value) is CmsError
+    with pytest.raises(NodeListSignatureError, match="other bytes"):    # swapped documents
         _verify(tnl=KEYS, keys=TNL)
-    # the key list's signature offered for the node list: the anchor is not a custodian,
-    # so it is an unknown signer, ignored, and 0 of 2 custodians signed
+    with pytest.raises(OpenPgpError):                                   # the seal for the list
+        _verify(tnl_sig=SEAL)
+    # a signature by the retired key-list key offered for the node list: it is not a
+    # custodian, so it is an unknown signer, ignored, and 0 of 3 custodians signed
     with pytest.raises(NodeListThresholdError, match="0 distinct"):
         _verify(tnl_sig=KEYS_SIG)
 
@@ -414,27 +465,57 @@ OTHER = "0" * 64
 
 
 def test_list_rollback_pairs() -> None:
-    for bad in (Accepted(5, OTHER), Accepted(4, OTHER)):
+    for bad in (Accepted(6, OTHER), Accepted(5, OTHER)):
         with pytest.raises(NodeListRollback):
             _verify(last_accepted_list=bad)
-    for good in (Accepted(4, SHA256["tnl.json"]), Accepted(3, OTHER), Accepted(1, OTHER)):
-        assert _verify(last_accepted_list=good).version == 4
+    for good in (Accepted(5, SHA256["tnl.json"]), Accepted(4, OTHER), Accepted(1, OTHER)):
+        assert _verify(last_accepted_list=good).version == 5
 
 
 def test_key_list_rollback_pairs() -> None:
-    # the same four cases, minus "lower than 1", which cannot exist
-    for bad in (Accepted(2, OTHER), Accepted(1, OTHER)):
+    for bad in (Accepted(4, OTHER), Accepted(3, OTHER)):
         with pytest.raises(NodeListRollback):
             _verify(last_accepted_keys=bad)
-    assert _verify(last_accepted_keys=Accepted(1, SHA256["trusted-keys.json"])).keys_version == 1
+    for good in (Accepted(3, SHA256["trusted-keys.json"]), Accepted(2, OTHER), Accepted(1, OTHER)):
+        assert _verify(last_accepted_keys=good).keys_version == 3
 
 
 def test_floors() -> None:
     with pytest.raises(NodeListRollback):
-        _verify(list_floor=5)
+        _verify(list_floor=6)
     with pytest.raises(NodeListRollback):
-        _verify(keys_floor=2)
-    assert _verify(list_floor=4, keys_floor=1) is not None            # equal passes
+        _verify(keys_floor=4)
+    assert _verify(list_floor=5, keys_floor=3) is not None            # equal passes
+
+
+def test_a_real_older_node_list_is_a_rollback_under_the_current_key_list() -> None:
+    """Node list version 4 was still inside its own window on 2026-12-23, and both custodians
+    who signed it are in key list version 3, so only a version check refuses a replay."""
+    old = dict(tnl=OLD_TNL, tnl_sig=OLD_TNL_SIG)
+    assert _verify(**old, list_floor=4).version == 4
+    with pytest.raises(NodeListRollback, match="tnl.json version 4 is below"):
+        _verify(**old)
+    with pytest.raises(NodeListRollback):
+        _verify(**old, list_floor=4, last_accepted_list=Accepted(5, SHA256["tnl.json"]))
+    with pytest.raises(NodeListExpired):
+        _verify(**old, list_floor=4, now=OLD_EXPIRES)
+
+
+def test_a_real_older_sealed_key_list_is_a_rollback() -> None:
+    """Key list version 2 carries a genuine seal by the pinned certificate and names a
+    complete, valid chain with node list version 4: the seal does not stop its replay."""
+    old = dict(keys=_read("trusted-keys.v2.json"), keys_seal=_read("trusted-keys.v2.p7s"),
+               tnl=OLD_TNL, tnl_sig=OLD_TNL_SIG, list_floor=4)
+    result = _verify(**old, keys_floor=2)
+    assert (result.version, result.keys_version) == (4, 1)            # the version tnl.json names
+    assert result.accepted_keys == Accepted(2, SHA256["trusted-keys.v2.json"])
+    with pytest.raises(NodeListRollback, match="trusted-keys.json version 2 is below"):
+        _verify(**old)                                                # the shipped floor
+    with pytest.raises(NodeListRollback):
+        _verify(**old, keys_floor=2, last_accepted_keys=Accepted(3, SHA256["trusted-keys.json"]))
+    # and it cannot be paired with the current node list, which needs key list version 3
+    with pytest.raises(NodeListRollback, match="needs key list version 3"):
+        _verify(keys=old["keys"], keys_seal=old["keys_seal"], keys_floor=2)
 
 
 def test_expiry_boundary() -> None:
@@ -478,10 +559,14 @@ def test_an_unauthenticated_key_list_is_never_parsed(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(_json, "loads", forbidden)
     monkeypatch.setattr(_openpgp, "read_public_key_block", forbidden)
     junk = b"this is not JSON \xff\xfe"
-    with pytest.raises(NodeListSignatureError):          # not Malformed: the signature came first
+    with pytest.raises(NodeListSignatureError):          # not Malformed: the seal came first
         _verify(keys=junk)
     with pytest.raises(NodeListSignatureError):
-        _verify(keys=junk, keys_sig=_flip(KEYS_SIG, _locate(KEYS_SIG, 0)["s"] + 5, 3))
+        _verify(keys=junk, keys_seal=_flip(SEAL, len(SEAL) - 5))
+    with pytest.raises(NodeListSignatureError):
+        _verify_old(keys=junk)
+    with pytest.raises(NodeListSignatureError):
+        _verify_old(keys=junk, keys_sig=_flip(KEYS_SIG, _locate(KEYS_SIG, 0)["s"] + 5, 3))
 
 
 def test_an_unauthenticated_node_list_is_never_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -493,7 +578,7 @@ def test_an_unauthenticated_node_list_is_never_parsed(monkeypatch: pytest.Monkey
         return real(data, **kwargs)
 
     monkeypatch.setattr(_json, "loads", spy)
-    # the anchor's signature, offered for tnl.json: no custodian signed, so 0 of 2
+    # a signature by a key that is no custodian: 0 of 2, before anything else is read
     with pytest.raises(NodeListThresholdError):
         _verify(tnl=b"not json at all", tnl_sig=KEYS_SIG)
     assert len(seen) == 1 and seen[0].lstrip().startswith("{")      # only trusted-keys.json
@@ -517,11 +602,11 @@ def test_now_must_be_a_datetime(now: Any) -> None:
         _verify(now=now)
 
 
-@pytest.mark.parametrize("name", ["tnl", "tnl_sig", "keys", "keys_sig"])
+@pytest.mark.parametrize("name", ["tnl", "tnl_sig", "keys", "keys_seal", "keys_sig"])
 @pytest.mark.parametrize("bad", ["a string", None, 5, [1, 2], {"a": 1}])
 def test_inputs_must_be_bytes(name: str, bad: Any) -> None:
     with pytest.raises(NodeListConfigError, match=name):
-        _verify(**{name: bad})
+        (_verify_old if name == "keys_sig" else _verify)(**{name: bad})
 
 
 def test_a_str_input_is_refused_not_encoded() -> None:
@@ -529,9 +614,15 @@ def test_a_str_input_is_refused_not_encoded() -> None:
         _verify(tnl=TNL.decode("utf-8"))
 
 
-def test_byte_like_inputs_are_accepted_and_read_once() -> None:
-    base = _verify()
-    assert _verify(tnl=bytearray(TNL), keys=memoryview(KEYS)) == base
+def test_byte_like_inputs_are_accepted() -> None:
+    assert _verify(tnl=bytearray(TNL), keys=memoryview(KEYS), keys_seal=memoryview(SEAL),
+                   tnl_sig=bytearray(TNL_SIG)) == _verify()
+
+
+@pytest.mark.parametrize("name", ["tnl", "tnl_sig", "keys", "keys_seal", "keys_sig"])
+def test_each_input_is_copied_once_so_what_is_verified_is_what_is_parsed(name: str) -> None:
+    verify = _verify_old if name == "keys_sig" else _verify
+    base = verify()
 
     class Lying(bytes):
         """A bytes subclass whose Python-level reads answer differently each time."""
@@ -561,8 +652,9 @@ def test_byte_like_inputs_are_accepted_and_read_once() -> None:
             Lying.reads += 1
             return iter(b"{}")
 
-    lying = Lying(TNL)
-    assert _verify(tnl=lying) == base
+    genuine = {"tnl": TNL, "tnl_sig": TNL_SIG, "keys": KEYS, "keys_seal": SEAL,
+               "keys_sig": KEYS_SIG}[name]
+    assert verify(**{name: Lying(genuine)}) == base
     assert Lying.reads == 0                      # none of its overrides was ever consulted
 
 
@@ -604,18 +696,20 @@ def test_an_accepted_subclass_that_lies_is_read_once() -> None:
         @property                                               # type: ignore[override]
         def version(self) -> int:
             Liar.flips += 1
-            return 4 if Liar.flips % 2 else 400
+            return 5 if Liar.flips % 2 else 500
 
     liar = Liar.__new__(Liar)
     object.__setattr__(liar, "sha256", SHA256["tnl.json"])
-    # one read per call: it sees 4 or 400 consistently within the call, never a mix
-    _verify(last_accepted_list=liar)                  # reads 4: the same bytes pass
+    # one read per call: it sees 5 or 500 consistently within the call, never a mix
+    _verify(last_accepted_list=liar)                  # reads 5: the same bytes pass
     with pytest.raises(NodeListRollback):
-        _verify(last_accepted_list=liar)              # reads 400: a rollback, consistently
+        _verify(last_accepted_list=liar)              # reads 500: a rollback, consistently
 
 
-@pytest.mark.parametrize("bad", [0, -1, True, False, 1.0, "2", 2.5, [], object()])
-def test_floors_and_min_threshold_must_be_positive_ints(bad: Any) -> None:
+@pytest.mark.parametrize("bad", [
+    0, -1, True, False, 1.0, "2", 2.5, [], object(), nodes_mod.MAX_VERSION + 1,
+    pytest.param(10 ** 5000, id="more digits than str() writes")])
+def test_floors_and_min_threshold_must_be_ints_a_version_can_be(bad: Any) -> None:
     for name in ("list_floor", "keys_floor", "min_threshold"):
         with pytest.raises(NodeListConfigError, match=name):
             _verify(**{name: bad})
@@ -626,6 +720,80 @@ def test_floors_and_min_threshold_must_be_positive_ints(bad: Any) -> None:
 def test_max_age_must_be_a_positive_timedelta(bad: Any) -> None:
     with pytest.raises(NodeListConfigError, match="max_age"):
         _verify(max_age=bad)
+
+
+# --------------------------------------------------------------------------------------
+# the deprecated lane: a key list signed with OpenPGP, as Europeum's version 1 was
+# --------------------------------------------------------------------------------------
+def test_the_openpgp_lane_still_verifies_the_old_chain_and_says_it_is_deprecated() -> None:
+    with pytest.warns(DeprecationWarning, match=r"keys_seal=.*next MAJOR") as caught:
+        result = verify_node_list(
+            tnl=OLD_TNL, tnl_sig=OLD_TNL_SIG, keys=OLD_KEYS, keys_sig=KEYS_SIG,
+            anchor=EUROPEUM_KEY_LIST_ANCHOR, environment="preprod", now=OLD_NOW,
+            last_accepted_list=None, last_accepted_keys=None, list_floor=4, keys_floor=1)
+    assert [(w.category, w.filename) for w in caught] == [(DeprecationWarning, __file__)]
+    assert (result.version, result.keys_version, len(result.nodes)) == (4, 1, 12)
+    assert result.accepted_keys == Accepted(1, SHA256["trusted-keys.v1.json"])
+
+
+def test_the_openpgp_lane_needs_an_explicit_anchor() -> None:
+    """There is no default OpenPGP anchor any more: the call that verified production until
+    December 2026 is a configuration error that names the replacement, not a silent
+    acceptance of the retired key."""
+    with pytest.raises(NodeListConfigError, match=r"explicit anchor.*keys_seal"):
+        _verify_old(anchor=None)
+    with pytest.raises(NodeListConfigError, match=r"explicit anchor.*keys_seal"):
+        verify_node_list(
+            tnl=TNL, tnl_sig=TNL_SIG, keys=KEYS, keys_sig=KEYS_SIG, environment="prod",
+            now=NOW, last_accepted_list=None, last_accepted_keys=None)
+
+
+def test_the_default_floors_refuse_the_openpgp_signed_key_list() -> None:
+    with pytest.raises(NodeListRollback, match="trusted-keys.json version 1 is below"):
+        _verify_old(keys_floor=KEYS_VERSION_FLOOR)
+    with pytest.raises(NodeListRollback, match="tnl.json version 4 is below"):
+        _verify_old(list_floor=LIST_VERSION_FLOOR)
+
+
+def test_exactly_one_proof_of_the_key_list_and_no_mixing() -> None:
+    for both_or_none in (dict(keys_seal=None), dict(keys_sig=KEYS_SIG),
+                         dict(keys_sig=KEYS_SIG, anchor=EUROPEUM_KEY_LIST_ANCHOR)):
+        with pytest.raises(NodeListConfigError, match="exactly one of keys_seal"):
+            _verify(**both_or_none)
+    with pytest.raises(NodeListConfigError, match="anchor goes with keys_sig"):
+        _verify(anchor=EUROPEUM_KEY_LIST_ANCHOR)
+    with pytest.raises(NodeListConfigError, match="seal_anchors goes with keys_seal"):
+        _verify_old(seal_anchors=list(EUROPEUM_SEAL_ANCHORS))
+
+
+def test_neither_proof_stands_in_for_the_other() -> None:
+    # each proof with the other one's key list, and each proof as the other's argument
+    with pytest.raises(NodeListSignatureError):
+        _verify(keys=OLD_KEYS)
+    with pytest.raises(NodeListSignatureError):
+        _verify_old(keys=KEYS)
+    with pytest.raises(CmsError):
+        _verify(keys=OLD_KEYS, keys_seal=KEYS_SIG)
+    with pytest.raises(OpenPgpError):
+        _verify_old(keys=KEYS, keys_sig=SEAL)
+
+
+def test_a_replaced_anchor_is_a_signature_error() -> None:
+    other = _openpgp.read_public_key_block(_json.loads(OLD_KEYS)["keys"][0]["publicKey"])
+    wrong = Anchor(other.fingerprint, other.curve, other.point)
+    with pytest.raises(NodeListSignatureError):
+        _verify_old(anchor=wrong)
+    with pytest.raises(NodeListSignatureError):            # custodian signatures for the key list
+        _verify_old(keys_sig=TNL_SIG)
+
+
+def test_anchor_equals_the_recorded_key_list_key() -> None:
+    key = _openpgp.read_public_key_block(ASC.decode("ascii"))
+    assert key.fingerprint == "ACCC82E5FC8902F114929481747CB65CFB7574F9"
+    assert (EUROPEUM_KEY_LIST_ANCHOR.fingerprint, EUROPEUM_KEY_LIST_ANCHOR.curve,
+            EUROPEUM_KEY_LIST_ANCHOR.public_point) == (key.fingerprint, key.curve, key.point)
+    assert Anchor.from_public_key_block(ASC) == EUROPEUM_KEY_LIST_ANCHOR
+    assert Anchor.from_public_key_block(ASC.decode("ascii")) == EUROPEUM_KEY_LIST_ANCHOR
 
 
 def test_the_anchor_must_be_a_well_formed_anchor() -> None:
@@ -644,7 +812,7 @@ def test_the_anchor_must_be_a_well_formed_anchor() -> None:
             Anchor(fingerprint, curve, public_point)
     for not_an_anchor in (None, "ACCC", (fp, "P-256", point), object()):
         with pytest.raises(NodeListConfigError, match="anchor"):
-            _verify(anchor=not_an_anchor)
+            _verify_old(anchor=not_an_anchor)
 
 
 @pytest.mark.parametrize("block", [None, 5, b"\xff\xfe", b"", "", "not armor"])
@@ -661,16 +829,23 @@ def test_an_anchor_block_that_is_not_the_profile_is_a_config_error() -> None:
         Anchor.from_public_key_block(broken)
 
 
+# --------------------------------------------------------------------------------------
+# errors and caps
+# --------------------------------------------------------------------------------------
 def test_every_error_is_an_ebsi_and_openvc_error() -> None:
-    for cls in (NodeListConfigError, NodeListMalformed, OpenPgpError, NodeListSignatureError,
+    for cls in (NodeListConfigError, NodeListMalformed, OpenPgpError, CmsError,
+                NodeListSignatureError, NodeListSealExpired, NodeListSealNotYetValid,
                 NodeListThresholdError, NodeListRollback, NodeListExpired,
                 NodeListNotYetValid, NodeListStale, NodeListEnvironmentMissing):
         assert issubclass(cls, NodeListError)
     assert issubclass(NodeListError, EbsiError) and issubclass(EbsiError, OpenvcError)
-    assert issubclass(OpenPgpError, NodeListMalformed)
+    assert issubclass(OpenPgpError, NodeListMalformed) and issubclass(CmsError, NodeListMalformed)
     # the leaves are siblings: an expired list is not "malformed", a forgery is not "stale"
     assert not issubclass(NodeListExpired, NodeListMalformed)
     assert not issubclass(NodeListSignatureError, NodeListMalformed)
+    # an expired PIN is not an expired list: the list may be current and need a newer openvc
+    assert not issubclass(NodeListSealExpired, (NodeListExpired, NodeListSignatureError))
+    assert not issubclass(NodeListSealNotYetValid, (NodeListNotYetValid, NodeListSignatureError))
 
 
 def test_size_caps() -> None:
@@ -680,10 +855,14 @@ def test_size_caps() -> None:
         _verify(keys=b"x" * (nodes_mod.MAX_KEYS_BYTES + 1))
     for name in ("tnl_sig", "keys_sig"):
         with pytest.raises(NodeListMalformed, match="cap"):
-            _verify(**{name: b"x" * (_openpgp.MAX_SIGNATURE_FILE_BYTES + 1)})
+            _verify_with(name, b"x" * (_openpgp.MAX_SIGNATURE_FILE_BYTES + 1))
+    with pytest.raises(NodeListMalformed, match="cap"):
+        _verify(keys_seal=SEAL + b"x" * (_cms.MAX_SEAL_BYTES + 1 - len(SEAL)))
     # the live files are far under every cap
-    assert len(TNL) * 30 < nodes_mod.MAX_LIST_BYTES * 1.1
-    assert len(KEYS) * 30 < nodes_mod.MAX_KEYS_BYTES * 1.1
+    assert len(TNL) * 20 < nodes_mod.MAX_LIST_BYTES
+    assert len(KEYS) * 20 < nodes_mod.MAX_KEYS_BYTES
+    assert len(TNL_SIG) * 10 < _openpgp.MAX_SIGNATURE_FILE_BYTES
+    assert len(SEAL) * 5 < _cms.MAX_SEAL_BYTES
 
 
 def test_the_whitespace_sets_are_what_ecmascript_matches() -> None:
@@ -699,7 +878,7 @@ def test_the_whitespace_sets_are_what_ecmascript_matches() -> None:
 def test_the_four_byte_strings_cannot_be_passed_positionally() -> None:
     # keyword-only on purpose: a swapped pair (tnl and keys) must be a loud Python error
     with pytest.raises(TypeError):
-        verify_node_list(TNL, TNL_SIG, KEYS, KEYS_SIG)                  # type: ignore[misc]
+        verify_node_list(TNL, TNL_SIG, KEYS, SEAL)                      # type: ignore[misc]
     with pytest.raises(TypeError, match="last_accepted_list"):
-        verify_node_list(tnl=TNL, tnl_sig=TNL_SIG, keys=KEYS, keys_sig=KEYS_SIG,
+        verify_node_list(tnl=TNL, tnl_sig=TNL_SIG, keys=KEYS, keys_seal=SEAL,
                          environment="prod", now=NOW)                    # type: ignore[call-arg]

@@ -231,7 +231,8 @@ finite input", with no explicit constant.
 | Decompress (gzip/zlib) | Issuer status bytes (**not** covered by the 1 MiB fetch cap) | **16 MiB**, incremental | `DecompressionBomb` — **not** an `OpenvcError`, re-wrapped at call sites (R2) | `src/openvc/status/_decompress.py:23,28,38-66` |
 | LOTL/TL XML | EU trusted-list bytes (pre-signature) | **DOCTYPE refused** (blocks XXE + expansion); 16 MiB + 500k elements | `TrustListParseError` (typed) | `src/openvc/trustlist/parse.py:22,108-120,100-117` |
 | XAdES signature XML | Signed trusted-list | 16 MiB; XAdES-BASELINE-B alg profile; XSW subtree guard | `XadesError` family; hardened lxml on the reparse (R6) | `src/openvc/trustlist/xades.py:71-81,97-98,115-127` |
-| OpenPGP detached signatures, custodian key blocks, then the TNL JSON (EBSI, #319) | `tnl.json.sig` / `trusted-keys.json.sig` (**the only bytes parsed before any signature is checked**); then armored key blocks and `trusted-keys.json` (after the anchor verifies), `tnl.json` (after `threshold` custodians verify) | `.sig` **4 KiB**; ≤32 packets per file or block; ≤64 subpackets per area; every length checked against its container (old-format headers only, no partial or indefinite length); MPIs strict (a signature's `r` and `s` ≤256 bits, the public point exactly 65 octets); armored block ≤12288 characters (8192 bytes decoded); `trusted-keys.json` 64 KiB and `tnl.json` 256 KiB through the bounded loader (depth 100, no duplicate member, no NaN), ≤16 custodians, ≤512 nodes; one profile (v4 / ECDSA P-256 / SHA-256 / binary), anything else refused; ECDSA runs only for a signer that is an allowed key, at most once per packet | `OpenPgpError` (a `NodeListMalformed`) and the rest of the `NodeListError` family: every one an `OpenvcError` | `src/openvc_ebsi/_openpgp.py` (`_packets`, `_subpackets`, `_mpi`, `dearmor`), `src/openvc_ebsi/nodes.py` (`verify_node_list`, `_parse_list`, `_parse_key_list`) |
+| CMS seal of the EBSI key list (#464) | `trusted-keys.p7s` (**parsed before any signature is checked**, together with `tnl.json.sig` below); its signed attributes only after the RSA signature verifies | **16 KiB**; DER only (definite, minimal lengths of at most 4 octets, one-octet tags, no element past its container, no trailing data); a fixed nesting depth, no recursion; ≤32 signed attributes, none repeated; one signer; one profile (CAdES B-B, detached, SHA-256, RSA PKCS #1 v1.5), anything else refused; at most one RSA verification, and only when the seal names a pinned certificate; the embedded certificates and unsigned attributes are stepped over, never read | `CmsError` (a `NodeListMalformed`), `NodeListSignatureError` | `src/openvc_ebsi/_cms.py` (`_Cursor`, `read_seal`, `verify`) |
+| OpenPGP detached signatures, custodian key blocks, then the TNL JSON (EBSI, #319) | `tnl.json.sig` (and `trusted-keys.json.sig` in the deprecated lane), **parsed before any signature is checked**; then `trusted-keys.json` and its armored key blocks (after the seal verifies), `tnl.json` (after `threshold` custodians verify) | `.sig` **4 KiB**; ≤32 packets per file or block; ≤64 subpackets per area; every length checked against its container (old-format headers only, no partial or indefinite length); MPIs strict (a signature's `r` and `s` ≤256 bits, the public point exactly 65 octets); armored block ≤12288 characters (8192 bytes decoded); `trusted-keys.json` 64 KiB and `tnl.json` 256 KiB through the bounded loader (depth 100, no duplicate member, no NaN), ≤16 custodians, ≤512 nodes; one profile (v4 / ECDSA P-256 / SHA-256 / binary), anything else refused; ECDSA runs only for a signer that is an allowed key, at most once per packet | `OpenPgpError` (a `NodeListMalformed`) and the rest of the `NodeListError` family: every one an `OpenvcError` | `src/openvc_ebsi/_openpgp.py` (`_packets`, `_subpackets`, `_mpi`, `dearmor`), `src/openvc_ebsi/nodes.py` (`verify_node_list`, `_parse_list`, `_parse_key_list`) |
 
 ## 7. Network & SSRF surface
 
@@ -342,7 +343,7 @@ finite input", with no explicit constant.
   is fetched (R4, below, covers list-derived hosts); it keeps no cookies (that client: a hand-built
   one with the same allow-list keeps what its jar accepts, until #317), sends
   `Accept-Encoding: identity`, and `get_tnl_files` refuses a client whose allow-list is
-  anything else, before any request. The helper never fetches the pinned key-list key. **It authenticates
+  anything else, before any request. The helper never fetches the pinned seal certificate. **It authenticates
   nothing**: its result is unauthenticated bytes for the verifier. **The two paths share one
   body reader and one sleep bound** (#335, v1.37.0). Before it, `get_json` read with
   `iter_bytes`, which yields an already-inflated chunk, and checked its cap after appending
@@ -439,11 +440,11 @@ finite input", with no explicit constant.
   listing's origin (#172), not to `.../issuers/{did}/`, and a revision's own `did` is not
   read; both are outside #266 and #267.
   **Which hosts to allow-list** is now answerable offline: `openvc_ebsi.nodes.verify_node_list`
-  (#319, ADR-0009) authenticates a Trusted Nodes List before anything in it is parsed (anchor,
-  then key list, then a threshold of custodians, then the list) and returns the nodes of one
-  environment. It authenticates the *operator* of a node, not the content the node serves
-  (D7: a dishonest listed node can still serve another key for a DID), the chain's real root
-  is the single anchor key, and a caller that persists nothing is bounded only by the two
+  (#319, ADR-0009) authenticates a Trusted Nodes List before anything in it is parsed (pinned
+  seal certificate, then key list, then a threshold of custodians, then the list) and returns the
+  nodes of one environment. It authenticates the *operator* of a node, not the content the node
+  serves (D7: a dishonest listed node can still serve another key for a DID), the chain's real root
+  is the key of the one pinned seal certificate (#464), whose revocation nobody checks, and a caller that persists nothing is bounded only by the two
   shipped version floors, `max_age` and `min_threshold`. The parser surface is in §6; the
   allow-list itself (an origin allow-list since #318) and R4 are as written below.
   **An allow-list may now be built from a verified list** (#324, v1.37.0,
@@ -854,17 +855,24 @@ items marked **✅ Resolved** have since been fixed and stay here as an audit tr
      (`test_sd_jwt_issuer_aud.py`).
 - **R12 — A signed EBSI node list authenticates the operator, not the registry's data.
   Open, documented.** EBSI Core API v1 has no fixed production host: a client picks a node
-  from an OpenPGP-signed Trusted Nodes List
+  from a signed Trusted Nodes List
   ([ADR-0009](../adr/ADR-0009-ebsi-core-api-v1-and-node-trust.md), D7). Registry
   responses (DID documents, issuer records, accreditations) are unsigned JSON from
   whichever node answers, so a dishonest listed node can serve another key for a DID, or
   forged accreditations, and `openvc_ebsi` verifies against them. The list narrows "any
   host on the internet" to the listed nodes and no further. The mitigation is comparing
   trust-critical reads across nodes: a consumer policy with a cost (twice the requests,
-  against EBSI's documented 20 requests per second per IP), which openvc does not provide. The chain's real root is the single key-list key
-  (a stopgap, per the list's own README): with it an attacker substitutes the custodians and
-  the threshold and signs any list, and the two-custodian threshold protects only against
-  compromise of the custodians. DNS or certificate compromise of one listed host is not
+  against EBSI's documented 20 requests per second per IP), which openvc does not provide. The chain's real root is one key, the one in
+  Europeum's seal certificate, pinned whole since #464 (before it, an OpenPGP key-list key): with
+  it an attacker substitutes the custodians and the threshold and signs any list, and the
+  two-custodian threshold protects only against compromise of the custodians. **A revoked seal
+  certificate keeps verifying** until a release drops the pin, the caller overrides
+  `seal_anchors`, or it expires (2027-10-29): the pin replaces the certification path, the CRL
+  and the EU Trusted Lists (ADR-0009 D9). The sealed document names no environment and no
+  purpose, so a key list for testing sealed with the same certificate would verify here. A
+  signature the sealer made *without* signed attributes, over a file an attacker chose, could read
+  as a seal too: CMS cannot tell them apart (RFC 5652 section 5.4) and CAdES forbids it to the
+  sealer. DNS or certificate compromise of one listed host is not
   defended either (R4), and a hand-built allow-list has no expiry bound. Not a defect in
   `src/`, whose `for_nodes` builds a node-bound client from a verified list but compares no
   reads across nodes (ADR-0009 open question 5): a boundary the recipe states, in
