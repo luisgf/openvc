@@ -333,21 +333,31 @@ def _vp_jwt(credential: Any) -> str:
         [credential], holder_key=HOLDER[0], audience=CLIENT_ID, nonce=NONCE)
 
 
+def _sd_jwt_kb(credential: Any) -> str:
+    return SdJwtVcProofSuite().create_presentation(
+        credential, holder_key=HOLDER[0], audience=CLIENT_ID, nonce=NONCE)
+
+
+def _bare(credential: Any) -> Any:
+    return credential
+
+
 BARE = {"require_cryptographic_holder_binding": False}
-# lane -> (DCQL format, the presentation, what its query adds)
-LANES: dict[str, tuple[str, Any, dict]] = {
-    "dc+sd-jwt": ("dc+sd-jwt", SdJwtVcProofSuite().create_presentation(
-        CREDENTIALS["sd-jwt-vc"], holder_key=HOLDER[0], audience=CLIENT_ID, nonce=NONCE), {}),
-    "jwt_vc_json": ("jwt_vc_json", _vp_jwt(CREDENTIALS["vc-jwt"]), {}),
-    "ldp_vc": ("ldp_vc", _ldp_vp(CREDENTIALS["data-integrity"]), {}),
-    "jwt_vc_json, bare": ("jwt_vc_json", CREDENTIALS["vc-jwt"], BARE),
-    "ldp_vc, bare": ("ldp_vc", CREDENTIALS["data-integrity"], BARE),
+# lane -> (DCQL format, its credential, who presents it, what its query adds). A presentation is
+# built when a test uses it: its KB-JWT is good for 300 s, less than a slow run of the suite.
+LANES: dict[str, tuple[str, str, Callable[[Any], Any], dict]] = {
+    "dc+sd-jwt": ("dc+sd-jwt", "sd-jwt-vc", _sd_jwt_kb, {}),
+    "jwt_vc_json": ("jwt_vc_json", "vc-jwt", _vp_jwt, {}),
+    "ldp_vc": ("ldp_vc", "data-integrity", _ldp_vp, {}),
+    "jwt_vc_json, bare": ("jwt_vc_json", "vc-jwt", _bare, BARE),
+    "ldp_vc, bare": ("ldp_vc", "data-integrity", _bare, BARE),
 }
 
 
 def _present(lane: str, value: int, *, encrypted: bool = False, **kwargs: Any) -> Any:
     """The credential result of *lane*, whose status list holds *value*."""
-    fmt, presentation, extra = LANES[lane]
+    fmt, credential, present, extra = LANES[lane]
+    presentation = present(CREDENTIALS[credential])
     common = dict(
         dcql_query={"credentials": [{"id": "q", "format": fmt, **extra}]},
         nonce=NONCE, client_id=CLIENT_ID, resolve_status_list_token=_listed(value), **kwargs)
