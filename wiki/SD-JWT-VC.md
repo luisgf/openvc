@@ -208,7 +208,9 @@ How that sits with draft-28 §2.5:
   key is resolved from `iss`.
 - **With anchors, `x5c` is used on the tokens that carry it.** The key of one that does not is
   still resolved from its `iss`: a DID by the `resolver`, an https issuer by
-  `jwt_vc_issuer_fetch` if you pass it.
+  `jwt_vc_issuer_fetch` if you pass it. So the token picks the mechanism, where the draft
+  leaves it to your policy. To accept an https issuer through `x5c` only, do not pass
+  `jwt_vc_issuer_fetch`. Always check `result.issuer`: a DID issuer needs no certificate.
 - **openvc is stricter than the draft about `iss`.** The draft takes the subject of the leaf
   as the issuer, makes `iss` optional and lets a recipient decide whether to refuse an `iss`
   the leaf does not vouch for. openvc always refuses one (`KeyResolutionFailed`), so on this

@@ -25,9 +25,11 @@ All notable changes to **openvc** are documented here. The format follows
     must not be disclosed (§2.2.2.3), a `cnf` with no `sub` (§2.2.2.3.1), and a CBOR
     `StatusListInfo` with members openvc does not know (status list §6.3, read from the
     draft's own CWT example).
-  - **Written down.** `x5c` issuer trust is stricter than §2.5: the draft leaves it to the
-    recipient whether `iss` must be bound to the leaf certificate, and openvc always
-    requires it ([wiki](https://github.com/luisgf/openvc/wiki/SD-JWT-VC#x509-x5c-issuer-trust)).
+  - **Written down: `x5c` and §2.5**
+    ([wiki](https://github.com/luisgf/openvc/wiki/SD-JWT-VC#x509-x5c-issuer-trust)). openvc
+    is stricter about `iss`, which it always binds to the leaf certificate where the draft
+    leaves that to the recipient. It is looser about which mechanism applies: a token without
+    `x5c` is still resolved from its `iss` when you configured trust anchors.
 
 ## [1.39.0] — 2026-12-05
 
