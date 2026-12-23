@@ -314,9 +314,71 @@ for `dc+sd-jwt`, `doctype_value` for `mso_mdoc`, and
   key: a `vct_values` on an `mso_mdoc` query is ignored.
   So a `dcql_query` with a malformed `meta` on a query that no wallet ever
   answers is rejected on every response.
-- **A parsed constraint is then matched.** The verified `vct` must be one of
-  `vct_values`, else `ClaimsInvalid`. The mdoc `docType` must equal
-  `doctype_value`, else `MdocDocTypeMismatch`.
+- **A parsed constraint is then matched.** The verified `vct`, or one of the types
+  in [`aka_vcts`](#additional-types-aka_vcts), must be one of `vct_values`, else
+  `ClaimsInvalid`. The mdoc `docType` must equal `doctype_value`, else
+  `MdocDocTypeMismatch`.
+
+### Additional types: `aka_vcts`
+
+An SD-JWT VC names its type in `vct`, and its issuer can list further types that the
+credential also is in `aka_vcts`. A verifier treats it as being of each of them
+([draft-28](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-sd-jwt-vc-28) §2.2.2.2).
+So a regional PID with the `vct` `urn:example:pid:regional:1` answers a query whose
+`vct_values` is `["urn:example:pid"]` when its `aka_vcts` lists `urn:example:pid`. Before
+1.40.0 only `vct` was compared, and that answer was `ClaimsInvalid`.
+
+- **`raw.vct` is the credential's own type**, so it may be one your query did not name. The
+  one you asked for is then in `raw.claims["aka_vcts"]`.
+- **Check the issuer against the type you asked for, not against `raw.vct`.** That an issuer
+  lists a type is no proof that it may issue it (§7.7), and openvc does not check it. An
+  issuer you accept for diplomas can sign a diploma that lists the PID type (example below).
+- **A type the token does not list never matches**, also when the Type Metadata of its `vct`
+  `extends` it. `verify_vp_token` fetches no Type Metadata.
+- **`aka_vcts` counts only as part of the signed payload.** A presentation that discloses it,
+  or an element of it, is refused
+  ([claims that must not be disclosed](SD-JWT-VC#validity-claims-are-never-disclosable)).
+- **`expected_vct` is different.** On a `VerificationPolicy` or a proof suite it is an exact pin
+  of `vct`, and an additional type does not meet it.
+
+```python
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from openvc import verify_vp_token
+from openvc.keys import P256SigningKey
+from openvc.multibase import encode_multibase
+from openvc.proof.sd_jwt import SdJwtVcProofSuite
+
+NONCE, CLIENT_ID = "n-0S6_WzA2Mj", "x509_san_dns:verifier.example"
+PID, DIPLOMA = "urn:example:pid", "urn:example:diploma"
+
+
+def did_key_p256():
+    priv = ec.generate_private_key(ec.SECP256R1())
+    raw = P256SigningKey(priv, kid="_").public_key_raw(compressed=True)
+    mb = encode_multibase(bytes([0x80, 0x24]) + raw)
+    return P256SigningKey(priv, kid=f"did:key:{mb}#{mb}"), f"did:key:{mb}"
+
+
+(university, university_did), (holder, _) = did_key_p256(), did_key_p256()
+accepted = {PID: {"https://pid.example"}, DIPLOMA: {university_did}}    # issuers, by type
+
+# A diploma whose issuer says that it is a PID too, sent to a verifier that asked for a PID.
+issued = SdJwtVcProofSuite().issue(
+    {"iss": university_did, "aka_vcts": [PID]}, signing_key=university, vct=DIPLOMA,
+    holder_jwk=holder.public_jwk())
+presentation = SdJwtVcProofSuite().create_presentation(
+    issued, holder_key=holder, audience=CLIENT_ID, nonce=NONCE)
+result = verify_vp_token(
+    {"pid": [presentation]}, nonce=NONCE, client_id=CLIENT_ID,
+    dcql_query={"credentials": [
+        {"id": "pid", "format": "dc+sd-jwt", "meta": {"vct_values": [PID]}}]})
+
+(answer,) = result.for_query("pid")
+issuer = answer.credentials[0].issuer
+assert issuer in accepted[answer.raw.vct]     # the wrong question: it may issue diplomas
+assert issuer not in accepted[PID]            # the right one: it may not issue PIDs, refuse
+```
 
 ## HAIP encrypted responses (`direct_post.jwt`)
 

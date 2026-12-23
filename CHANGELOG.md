@@ -4,6 +4,23 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.40.0] — unreleased
+
+### Changed
+
+- **A DCQL query for an SD-JWT VC type now also accepts a credential that lists that type in
+  `aka_vcts`** (`openvc.openid4vp`, draft-ietf-oauth-sd-jwt-vc-28 §2.2.2.2,
+  [#127](https://github.com/luisgf/openvc/issues/127)). `verify_vp_token` compared
+  `meta.vct_values` with `vct` alone, so a regional PID whose `aka_vcts` lists the PID type
+  you asked for was refused with `ClaimsInvalid`. **It now accepts credentials that were
+  refused before.**
+  - **`raw.vct` is still the credential's own type, so it can now be one your query did not
+    name.** If you accept issuers per type, look the issuer up by the type you asked for and
+    not by `raw.vct`: an issuer you accept for another type can list yours in `aka_vcts`
+    ([wiki](https://github.com/luisgf/openvc/wiki/Presentations#additional-types-aka_vcts)).
+  - **Unchanged.** `expected_vct` is an exact pin of `vct`. A type that only the `extends` of
+    Type Metadata reaches never matches. An `aka_vcts` in a Disclosure is refused.
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
