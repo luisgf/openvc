@@ -27,7 +27,9 @@ rather than skipping revocation — you opt out explicitly, not by omission. So 
 a ``credentialStatus`` entry of a type we cannot check, even next to one we can (it is
 refused before any resolver is called). A
 resolved *revoked* status raises :class:`~openvc.status.CredentialRevoked`; a
-*suspended* one raises :class:`~openvc.status.CredentialSuspended`.
+*suspended* one raises :class:`~openvc.status.CredentialSuspended`. An IETF status value
+that openvc does not know raises :class:`TokenStatusNotAccepted`, unless
+``policy.accepted_token_statuses`` lists it.
 
 **Selective disclosure caveat:** for SD-JWT VC and ecdsa-sd-2023 the verifier only
 sees what the holder discloses. A holder can withhold the ``credentialStatus`` /
@@ -74,6 +76,7 @@ from .proof._verify_common import (
     leeway_seconds,
     non_negative_seconds,
     safe_repr,
+    token_status_codes,
 )
 from .proof.errors import ClaimsInvalid, ProofError
 from .schema import (
@@ -82,6 +85,7 @@ from .schema import (
     validate_credential_schema,
 )
 from .status import (
+    STATUS_SUSPENDED,
     CredentialRevoked,
     CredentialSuspended,
     StatusResult,
@@ -160,6 +164,11 @@ class StatusUnavailable(VerificationError):
     ``require_status`` is set (fail-closed)."""
 
 
+class TokenStatusNotAccepted(VerificationError):
+    """The credential's IETF status is not a value openvc knows (VALID, INVALID, SUSPENDED),
+    and ``VerificationPolicy.accepted_token_statuses`` does not list it."""
+
+
 class InvalidPolicy(ProofError):
     """A :class:`VerificationPolicy` knob is out of range: ``leeway_s`` is not a whole
     number of seconds from 0 to ``MAX_LEEWAY_S`` (one day), or ``kb_max_age_s`` is not a
@@ -204,6 +213,14 @@ class VerificationPolicy:
     anything wider raises :class:`InvalidPolicy` when the policy is built; to verify as
     of another date, pin ``now``. ``kb_max_age_s`` must be a non-negative ``int``.
 
+    ``accepted_token_statuses`` lists the IETF Token Status List values you accept beside
+    VALID. openvc knows three values: 0x00 (VALID), 0x01 (INVALID) and 0x02 (SUSPENDED). The
+    draft leaves 0x03 and 0x0C-0x0F to each application and reserves the rest (§7.1), so any
+    other value raises :class:`TokenStatusNotAccepted` unless you list it here. A listed one
+    verifies, and ``result.status.status`` reports it (when a W3C ``credentialStatus`` was
+    checked too, ``result.status`` is the result of that one). It is a ``frozenset`` of values
+    from 0x03 to 0xFF (else :class:`InvalidPolicy`): INVALID and SUSPENDED cannot be listed.
+
     ``allow_pq`` (**EXPERIMENTAL**, ADR-0010, default ``False``) opts every lane into the
     post-quantum ML-DSA identifiers: ``ML-DSA-44/65/87`` (RFC 9964) on VC-JWT, SD-JWT VC
     (issuer JWT and KB-JWT), an ``x5c`` ML-DSA leaf (RFC 9881), and the draft W3C
@@ -240,12 +257,15 @@ class VerificationPolicy:
     # 5.5). Any KB-JWT present is held to it. To re-verify an archived one, pin `now`
     # to the receipt time your system recorded — never a value read from the token.
     kb_max_age_s: int = DEFAULT_KB_MAX_AGE_S
-    # EXPERIMENTAL post-quantum opt-in (ADR-0010); see the class docstring. Add-only, last.
+    # EXPERIMENTAL post-quantum opt-in (ADR-0010); see the class docstring. Add-only.
     allow_pq: bool = False
+    # IETF status values accepted beside VALID; see the class docstring. Add-only, last.
+    accepted_token_statuses: frozenset[int] = frozenset()
 
     def __post_init__(self) -> None:
         leeway_seconds(self.leeway_s, error=InvalidPolicy)
         non_negative_seconds(self.kb_max_age_s, name="kb_max_age_s", error=InvalidPolicy)
+        token_status_codes(self.accepted_token_statuses, error=InvalidPolicy)
         # type(), never truthiness: the string "false" from a config must not opt in
         if type(self.allow_pq) is not bool:
             raise InvalidPolicy(
@@ -278,7 +298,8 @@ def _schema_inner_policy(policy: VerificationPolicy) -> VerificationPolicy:
     It keeps the leeway, the evaluation instant and the status knobs, but not the
     outer ``expected_types`` / ``expected_vct`` / ``audience`` / ``nonce``, which
     constrain the outer credential. Nor does it inherit ``require_not_expired`` /
-    ``require_not_revoked``: those waive the *verified credential's* own disposition,
+    ``require_not_revoked`` / ``accepted_token_statuses``: those concern the *verified
+    credential's* own disposition (and a status code means what its issuer says it does),
     and the schema VC is a trust input it depends on — like a status-list credential
     (verified by the blessed resolvers under the default policy) or an ``x5c`` chain.
     An expired or revoked schema VC fails under every policy; nothing on the result
@@ -944,6 +965,17 @@ def _bind_status_issuer(inner: Any, credential_issuer: str,
     return resolve
 
 
+def _check_token_status_value(ietf: TokenStatusResult, policy: VerificationPolicy) -> None:
+    """Refuse an IETF status value that openvc does not know and the policy does not list
+    (shared by the sync and async pipelines). It runs once INVALID and SUSPENDED have had
+    their own verdict."""
+    if ietf.status > STATUS_SUSPENDED and ietf.status not in token_status_codes(
+            policy.accepted_token_statuses, error=InvalidPolicy):
+        raise TokenStatusNotAccepted(
+            f"token status 0x{ietf.status:02x} is not VALID and the policy does not list it "
+            "(accepted_token_statuses)")
+
+
 def _check_status(
     w3c_source: dict[str, Any],
     ietf_source: dict[str, Any] | None,
@@ -1003,6 +1035,7 @@ def _check_status(
                         raise CredentialRevoked("token is revoked")
                     if ietf.suspended:
                         raise CredentialSuspended("token is suspended")
+                    _check_token_status_value(ietf, policy)
                     result = result if result is not None else ietf
         elif ietf_source.get("status") is not None and policy.require_status:
             # a `status` claim is present but not a recognised reference -> fail closed
@@ -1069,6 +1102,7 @@ __all__ = [
     "KeyResolutionFailed",
     "StatusListIssuerUntrusted",
     "StatusUnavailable",
+    "TokenStatusNotAccepted",
     "TypeMismatch",
     "UnknownCredentialFormat",
     "VerificationError",

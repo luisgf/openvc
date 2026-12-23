@@ -450,7 +450,7 @@ def test_the_jose_class_is_not_a_proof_error_and_the_narrowing_stays_closed():
         KeyResolutionFailed, VerificationError, openvc.errors.OpenvcError)
     # the other pipeline errors are untouched siblings, not key-resolution failures
     for name in ("UnknownCredentialFormat", "TypeMismatch", "IssuerBindingError",
-                 "StatusUnavailable", "StatusListIssuerUntrusted"):
+                 "StatusUnavailable", "StatusListIssuerUntrusted", "TokenStatusNotAccepted"):
         cls = getattr(openvc.verify, name)
         assert issubclass(cls, VerificationError)
         assert not issubclass(cls, KeyResolutionFailed) and not issubclass(cls, ProofError)

@@ -16,6 +16,16 @@ Given a released `MAJOR.MINOR.PATCH`:
   optional parameter, a new *defaulted* field on a result/policy dataclass).
 - **PATCH** — backwards-compatible bug and security fixes with no API change.
 
+A maintainer decision for 1.40.0 makes an exception to the rule on defaults and does not
+loosen it. A credential with an IETF status value that openvc does not know used to verify, and
+is now refused unless `VerificationPolicy.accepted_token_statuses` lists the value
+([Status lists](Status-Lists#ietf-status-values-openvc-does-not-know)). It was judged MINOR for
+this case alone, because the change only reaches values whose meaning openvc cannot tell, and
+because a caller whose issuers use them lists them and gets the same result as before. That
+does not hold for the status of a schema credential, which has no such list
+([#406](https://github.com/luisgf/openvc/issues/406)). Any other default that changes a security
+decision is MAJOR unless the CHANGELOG records an equally narrow decision.
+
 ## What the guarantee covers
 
 The **stable public API** is every name in a public module's `__all__`, reached from
