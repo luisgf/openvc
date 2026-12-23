@@ -262,10 +262,13 @@ How the `claims` metadata is read (draft-28 §5.6):
   hold, so an entry with only a `display` keeps an inherited `mandatory: true`. An extending
   type cannot make a mandatory claim optional or change an `sd` of `always` or `never`:
   `TypeMetadataResolutionError`.
-- **`mandatory` is checked on the payload you pass.** When a key or an index on the way to
-  the claim is missing and nothing is left to select, that is `TypeMetadataClaimsInvalid`. An
-  empty array has nothing missing. `verified.claims` holds only what the holder disclosed, so
-  a mandatory claim that the holder withheld is reported as missing.
+- **`mandatory` is checked on the payload you pass**, and the claim has to be there at least
+  once: when a key or an index on the way to it is missing and nothing is left to select,
+  that is `TypeMetadataClaimsInvalid`. An empty array has nothing missing. This differs from
+  the draft in two ways, because openvc does not know what the holder withheld:
+  `verified.claims` holds only what was disclosed, so a mandatory claim that was withheld is
+  refused as missing; and when only some elements of an array have the claim, openvc accepts,
+  where the draft asks for it in every one (§5.6.1.2).
 - **`sd` is not enforced.** openvc does not check that a claim was selectively disclosable, or
   that it was not, as its `sd` says.
 
