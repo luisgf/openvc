@@ -331,7 +331,8 @@ renewal_due = result.status is not None and result.status.status == RENEWAL_DUE
 
 - The list is a `frozenset` of values from `0x03` to `0xFF`; anything else is an
   `InvalidPolicy`. INVALID and SUSPENDED cannot be listed.
-- `verify_vp_token` and `verify_encrypted_vp_response` take the same argument.
+- `verify_vp_token` and `verify_encrypted_vp_response` take the same argument, and raise
+  `OpenID4VPError` for a bad one.
 - When a credential also has a W3C `credentialStatus` that was checked, `result.status` is
   the result of that one, so a listed value does not show there.
 - A [schema credential](Credential-Schemas#the-two-schema-types) does not inherit the list:
