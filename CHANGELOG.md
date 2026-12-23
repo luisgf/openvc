@@ -4,6 +4,20 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **`verify_xades_enveloped` refuses a malformed signature with `TrustListSignatureError`, not
+  with a `TypeError`, `ValueError` or lxml error**
+  ([#410](https://github.com/luisgf/openvc/issues/410)). Only four signxml exception classes
+  were mapped. Measured on v1.39.0, an empty `SignatureValue` raised `TypeError`, a non-ASCII one
+  `ValueError`, and a missing `Reference` or `DigestValue`, an empty `SignedInfo` or
+  `Transforms` raised lxml's `DocumentInvalid`. Now every failure of the XML-DSig backend refuses
+  that certificate, the next one is tried, and the final error is the same typed one as before.
+  Lists that verified still verify. Found by the internal security review of 2026-11-07
+  (`test_xades_typed_failures.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
