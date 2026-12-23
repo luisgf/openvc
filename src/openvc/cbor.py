@@ -40,6 +40,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import _json
 from .errors import OpenvcError
 
 __all__ = [
@@ -141,7 +142,8 @@ def _encode(obj: Any, out: bytearray) -> None:
         _head(2, len(obj), out)
         out += bytes(obj)
     elif isinstance(obj, str):
-        raw = obj.encode("utf-8")
+        # the caller's own text (nonce, origin) can hold a lone surrogate (#393)
+        raw = _json.utf8(obj, error=CborError, what="a CBOR text string")
         _head(3, len(raw), out)
         out += raw
     elif isinstance(obj, (list, tuple)):
@@ -163,8 +165,8 @@ def _encode(obj: Any, out: bytearray) -> None:
 def encode(obj: Any) -> bytes:
     """Encode *obj* as deterministic CBOR (RFC 8949 §4.2.1). Accepts ``int``, ``bytes``,
     ``str``, ``bool``, ``None``, ``list``/``tuple``, ``dict`` (int/bytes/text keys) and
-    :class:`CborTag`. Raises :class:`CborError` on an unsupported type or an out-of-range
-    integer."""
+    :class:`CborTag`. Raises :class:`CborError` on an unsupported type, an out-of-range
+    integer or a ``str`` holding a lone UTF-16 surrogate."""
     out = bytearray()
     _encode(obj, out)
     return bytes(out)

@@ -4,6 +4,19 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **`cbor.encode` raises `CborError` for a `str` that holds a lone UTF-16 surrogate**
+  ([#393](https://github.com/luisgf/openvc/issues/393)). On v1.39.0 it raised a bare
+  `UnicodeEncodeError`, which `except OpenvcError` does not catch; `verify_vp_token` reached it on
+  an `mso_mdoc` query over the Digital Credentials API, where `nonce` and each tried
+  `expected_origins` entry are encoded into the `SessionTranscript`. Both
+  `dcapi_session_transcript` and that lane now raise `CborError`, without echoing the text.
+  Nothing is repaired, and every other string encodes to the same bytes. Found by the internal
+  security review of 2026-11-07 (`test_cbor_lone_surrogate.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
