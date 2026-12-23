@@ -70,7 +70,7 @@ facing parser is currently guarded by **example-based negative tests only**.
 | `ecdsa_sd` CBOR | ✅ | ✅ (`test_ecdsa_sd.py`) | Strong |
 | `status/bitstring` + `token_status_list` | ✅ | ✅ + bomb tests | Strong |
 | `status/_decompress` | ❌ | ✅ bomb + exact-cap boundary (`test_status_decompress.py:46-82`) | Gap: no property-fuzz |
-| `proof/_jcs` | ❌ | ✅ depth/non-finite/surrogate (`test_di_jcs.py:388,415`); the RDF suites, `ecdsa-sd`, `did:webvh` `updateKeys` and OpenID4VCI now match the surrogate case (`test_lone_surrogate_typed.py`) | **Gap** |
+| `proof/_jcs` | ❌ | ✅ depth/non-finite/surrogate (`test_di_jcs.py:388,415`); an integer whose digits are not the signed ones, with a property test over integers only (`test_jcs_large_integers.py`); the RDF suites, `ecdsa-sd`, `did:webvh` `updateKeys` and OpenID4VCI now match the surrogate case (`test_lone_surrogate_typed.py`) | **Gap** |
 | `cose` | ❌ | ✅ rich (`test_cose.py:72-212`) | **Gap** |
 | `mdoc` | ❌ | ✅ rich, parametrized malformed (`test_mdoc.py:365`) | **Gap** |
 | `proof/sd_jwt` | ✅ (`test_hostile_input.py`) | ✅ rich (`test_sd_jwt.py`) + nesting/recursion | Strong |

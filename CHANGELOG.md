@@ -4,6 +4,28 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **An integer whose digits a JCS signature does not cover is refused**
+  ([#398](https://github.com/luisgf/openvc/issues/398)). RFC 8785 signs every number as an
+  IEEE 754 double, so past 2^53 several integers share one signed text: a credential signed
+  with the number `1234567890123456789` still verified on v1.39.0 after it was changed to
+  `1234567890123456790`, and openvc returned the changed number. Such an integer is now
+  accepted only when it is the number that the signed text spells, here
+  `1234567890123456800`. Otherwise it is `ProofMalformed`, on issuing and on verifying, with
+  `eddsa-jcs-2022`, `ecdsa-jcs-2019` and the ML-DSA JCS suites, and `DidWebvhError` in a
+  `did:webvh` log.
+  - **This refuses credentials already issued with such a number**, such as a 64-bit
+    identifier, that openvc accepted and another RFC 8785 verifier may still accept.
+  - **It also refuses a presentation with a JCS proof that carries such a credential**, even
+    if the credential has a proof of another suite and still verifies on its own. The holder
+    can sign that presentation with `eddsa-rdfc-2022` instead.
+  - Strings, and integers up to 2^53, are not affected. Past 2^53 it depends on the value, so
+    write every longer integer as a string, as RFC 8785 Appendix D says.
+  - Found by the internal security review of 2026-11-07 (`test_jcs_large_integers.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
