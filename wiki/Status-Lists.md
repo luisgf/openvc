@@ -333,10 +333,13 @@ renewal_due = result.status is not None and result.status.status == RENEWAL_DUE
   `InvalidPolicy`. INVALID and SUSPENDED cannot be listed.
 - `verify_vp_token` and `verify_encrypted_vp_response` take the same argument, and raise
   `OpenID4VPError` for a bad one.
+- The list holds for every issuer you verify with that policy, and `0x03` can mean one thing
+  to one issuer and another to the next. Use one policy per issuer if yours differ.
 - When a credential also has a W3C `credentialStatus` that was checked, `result.status` is
   the result of that one, so a listed value does not show there.
 - A [schema credential](Credential-Schemas#the-two-schema-types) does not inherit the list:
-  a value means what its own issuer says it does.
+  a value means what its own issuer says it does. If its status resolves to such a value, the
+  credential that names it is refused, whatever your policy says.
 - `check_token_status` reports the value and refuses nothing. If you call it yourself,
   compare the `status` of its result with `STATUS_VALID`.
 

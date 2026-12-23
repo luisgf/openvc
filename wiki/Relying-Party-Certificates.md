@@ -109,8 +109,9 @@ Three things are worth knowing, because each is a place a naïve reading goes wr
   A relying party with several intended uses holds several WRPRCs.
 - **`exp` is optional** (Table 10) — an absent expiry is conformant, and revocation runs
   through the `status` claim (an IETF [Token Status List](Status-Lists), which
-  `openvc.status.check_token_status` resolves; `verify_…` does not fetch it for you, and
-  `check_token_status` only reports the value: accept `STATUS_VALID` alone). The
+  `openvc.status.check_token_status` resolves; `verify_…` does not fetch it for you). That
+  function only reports the value: accept `STATUS_VALID` alone. It returns `None` for a
+  certificate that names no status list. The
   12-month ceiling (GEN-5.2.4-08) therefore binds only when `exp` is present. Pass
   `require_expiry=True` if your policy refuses a certificate that can only be revoked.
 - **The CWT form has no claim-key mapping.** TS 119 475 presents its claim tables once,

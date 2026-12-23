@@ -18,9 +18,13 @@ All notable changes to **openvc** are documented here. The format follows
     each application, §7.1), list the ones you accept:
     `VerificationPolicy(accepted_token_statuses=frozenset({0x03}))`. `verify_vp_token` and
     `verify_encrypted_vp_response` take the same argument.
-  - INVALID and SUSPENDED cannot be listed, and a schema credential does not inherit the list.
-  - Not changed: `check_token_status` still reports any value and refuses none, and a status
-    is still skipped where it was (no resolver, and `require_status` off).
+  - INVALID and SUSPENDED cannot be listed.
+  - A schema credential does not inherit the list: if its own status resolves to such a value,
+    the credential that names it is refused, whatever the policy says. To avoid that, validate
+    no schemas (leave out `resolve_credential_schema`).
+  - Not changed: `check_token_status` still reports any value and refuses none, and with
+    `require_status=False` a status that openvc has no resolver for, or whose shape it does
+    not know, is still skipped.
   - The field is the last one of `VerificationPolicy` and has a default. Found by the internal
     security review of 2026-11-07 (`test_token_status_unknown_values.py`).
 

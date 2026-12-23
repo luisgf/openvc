@@ -208,16 +208,22 @@ def test_a_valid_w3c_status_does_not_cover_for_it():
         "credentialSubject": {"type": "BitstringStatusList", "statusPurpose": "revocation",
                               "encodedList": encode_bitstring(bytes(32))}}
 
-    def verify(value: int, **kwargs: Any) -> Any:
+    def sync(value: int, **kwargs: Any) -> Any:
         return verify_credential(credential, resolve_status_list=lambda uri: w3c_list,
                                  resolve_status_list_token=_listed(value), **kwargs)
 
-    assert verify(0x00).status.revoked is False
-    with pytest.raises(VerificationError, match="0x03"):
-        verify(APPLICATION_CODE)
-    # ... which is also why a listed value does not show on the result here, as documented
-    listed = verify(APPLICATION_CODE, policy=_accepting(APPLICATION_CODE))
-    assert type(listed.status) is StatusResult
+    def awaited(value: int, **kwargs: Any) -> Any:
+        return asyncio.run(verify_credential_async(
+            credential, resolve_status_list=_awaitable(lambda uri: w3c_list),
+            resolve_status_list_token=_awaitable(_listed(value)), **kwargs))
+
+    for verify in (sync, awaited):
+        assert verify(0x00).status.revoked is False
+        with pytest.raises(VerificationError, match="0x03"):
+            verify(APPLICATION_CODE)
+        # ... which is also why a listed value does not show on the result here, as documented
+        listed = verify(APPLICATION_CODE, policy=_accepting(APPLICATION_CODE))
+        assert type(listed.status) is StatusResult
 
 
 def test_in_a_batch_only_that_credential_fails():
