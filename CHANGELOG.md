@@ -4,6 +4,20 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **`decrypt_compact` and `verify_encrypted_vp_response` give a typed error for a response
+  that is not a `str` and for a key that is no `KeyAgreementKey`**
+  ([#392](https://github.com/luisgf/openvc/issues/392)). On v1.39.0, `bytes`, `None`, a list,
+  a signing key or a JWK dict raised a bare `TypeError` or `AttributeError`. Each now raises
+  `JweMalformed`, naming the type and not the value; `bytes` are refused, not decoded. A key
+  backend needs all three documented members (`crv`, `kid`, `agree`): one with only `agree`
+  decrypted before and is now refused, as is, on Python 3.12 and later, one that supplies the
+  members only through `__getattr__`. Found by the internal security review of 2026-11-07
+  (`test_jwe_input_types.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
