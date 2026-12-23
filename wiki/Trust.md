@@ -15,6 +15,47 @@ valid-but-unrelated certificate cannot vouch for an arbitrary issuer:
 result = verify_credential(token, x5c_trust_anchors=my_trusted_roots)
 ```
 
+The leaf is the credential signer, and two rules apply to it beyond path
+validation:
+
+- A `keyUsage`, when the certificate has one, must allow signing (critical or not). On the
+  `x5c` lane that is `digitalSignature` or `contentCommitment`: an EU seal certificate, the
+  kind that signs a qualified attestation, may carry the second alone (ETSI EN 319 412-3,
+  TS 119 412-6). An mdoc `x5chain` document signer needs `digitalSignature`.
+- On the `x5c` lane the leaf must not be a CA certificate (`basicConstraints
+  CA:TRUE`), so a self-signed root sent as the whole chain is refused. So is a test
+  certificate from `openssl req -x509` pinned as its own anchor: it is `CA:TRUE` by
+  default.
+
+`validate_cert_chain` on its own applies neither rule.
+
+**openvc does not check certificate revocation** (no CRL, no OCSP) for any certificate it
+validates: `x5c`, `x5chain`, trust lists, registration and access certificates. A revoked
+certificate stays accepted until it expires or its anchor is removed. A deployment that
+needs revocation has to check the certificates' CRL or OCSP status itself and refuse the
+credential, or remove the affected anchor.
+
+### Which certificate it was: `issuer_certificate_pem`
+
+`result.issuer` is the `iss` of the token, not the subject of the certificate that
+draft-ietf-oauth-sd-jwt-vc-28 §2.5 takes as the issuer. When the key came from an `x5c` chain,
+`result.issuer_certificate_pem` holds the leaf of that chain, after it validated to one of
+your anchors and was bound to `iss`. Use it to read the organisation the certificate names or
+to check its revocation status, instead of the token's header, where nothing is validated:
+
+<!-- docs: no-run -->
+```python
+from cryptography import x509
+
+leaf = x509.load_pem_x509_certificate(result.issuer_certificate_pem.encode())
+print(leaf.subject.rfc4514_string())
+```
+
+It is `None` when the key came from anywhere else: a DID, the metadata of an https issuer, a
+Data Integrity proof, or a token whose `x5c` was not used because you passed no anchors.
+openvc does not compare the subject with anything in the credential. In an OpenID4VP answer
+the field is on each result in `presentation.credentials`.
+
 ## EU Trusted Lists (eIDAS / EUDI)
 
 `openvc.trustlist` turns the European Commission's **List of Trusted Lists**

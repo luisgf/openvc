@@ -87,7 +87,7 @@ boundary is attacker-controlled until a signature verifies.
 | Capability | Threat | Control (with citation) |
 |---|---|---|
 | Present a forged / tampered credential | Wrong-accept | Signature verified through the matching suite; the `{ES256, ES384, EdDSA, Ed25519}` allow-list runs **before any crypto** — `src/openvc/proof/vc_jwt.py:55,198`, `src/openvc/proof/_jws.py:84` (rejects `alg:none`, RS\*, HS\* by exclusion → alg-confusion defence). ES256 must be raw R‖S 64 bytes, never DER — `src/openvc/keys.py:575-589`. `ES256K` (RFC 8812) is outside that list: a VC-JWT suite constructed with `allow_es256k=True` is the only door, verification only, with an openvc-side secp256k1 key pin and 64-octet raw R‖S, and every other lane refuses it (I23; #323) |
-| Name issuer A but sign with key B | Impersonation | **Issuer binding**: a DI proof's `verificationMethod` must be controlled by the credential `issuer` DID — `src/openvc/verify.py:628-641`; VC-JWT reconciles the JWT envelope (`iss`/`sub`/`jti`) with the embedded `vc` — `src/openvc/proof/vc_jwt.py:360-381`; x5c binds the leaf SAN to `iss` — `src/openvc/x5c.py:56-70`; a W3C credential secured as SD-JWT (a VCDM payload, whatever its issuer `typ`) is reconciled the same way, and every identifier a present `issuer` carries must be `iss` — `issuer_identifiers` (#221); a W3C SD-JWT whose issuer JWT has no `iss` member and a W3C `typ` (or none; a header `"typ": null` is a present `typ`, not a state) is keyed on the `issuer` of its body instead (VC-JOSE-COSE §4.1.2, §4.2; never a disclosed one, never the `kid`), which is as unauthenticated as `iss` until the signature verifies, and `result.issuer` is the identifier whose key verified (its claims then carry no `iss`) — `_vcdm_issuer` in `proof/sd_jwt.py` (#290); an https `iss` that Python and a WHATWG parser read as different hosts is refused before the `/.well-known/jwt-vc-issuer` fetch and never binds an x5c `dNSName` — `_parse_https_issuer` in `jwt_vc_issuer.py` (#236) |
+| Name issuer A but sign with key B | Impersonation | **Issuer binding**: a DI proof's `verificationMethod` must be controlled by the credential `issuer` DID — `src/openvc/verify.py:628-641`; VC-JWT reconciles the JWT envelope (`iss`/`sub`/`jti`) with the embedded `vc` — `src/openvc/proof/vc_jwt.py:360-381`; x5c binds the leaf SAN to `iss` — `src/openvc/x5c.py:170-190`; a W3C credential secured as SD-JWT (a VCDM payload, whatever its issuer `typ`) is reconciled the same way, and every identifier a present `issuer` carries must be `iss` — `issuer_identifiers` (#221); a W3C SD-JWT whose issuer JWT has no `iss` member and a W3C `typ` (or none; a header `"typ": null` is a present `typ`, not a state) is keyed on the `issuer` of its body instead (VC-JOSE-COSE §4.1.2, §4.2; never a disclosed one, never the `kid`), which is as unauthenticated as `iss` until the signature verifies, and `result.issuer` is the identifier whose key verified (its claims then carry no `iss`) — `_vcdm_issuer` in `proof/sd_jwt.py` (#290); an https `iss` that Python and a WHATWG parser read as different hosts is refused before the `/.well-known/jwt-vc-issuer` fetch and never binds an x5c `dNSName` — `_parse_https_issuer` in `jwt_vc_issuer.py` (#236) |
 | Re-spell a signed RDF Data Integrity credential's JSON while keeping its signed dataset (IRI-keyed or aliased member, inline `@context` re-mapping a term, undefined term, `@included`) | Wrong-accept: the policy reads JSON the signature does not cover (expiry/status/schema skipped, `credentialSubject` spoofed past holder binding, unsigned claims) | **Context validation** (VC-DI §2.4.1) after the proof verifies and before any policy read — `src/openvc/proof/_context_validation.py` (`validate_document`), called at `src/openvc/proof/data_integrity.py:236`, `src/openvc/proof/di_ecdsa_rdfc.py:205`, `src/openvc/proof/ecdsa_sd.py:749` (and on the signing side). VC base context first, then only loader-served URLs or absolute-IRI `@vocab`-only objects (`_check_context`); the document and proof must equal the compaction of their own expansion (`_check_compacted`), with no `@included`/`@reverse`/`@index`/`@direction`, no nested re-description of the document node, and nothing the RDF conversion drops — every node id, type and property a well-formed absolute IRI, no blank-node property (`_check_expanded`) |
 | Serve a malicious document at a fetched URL | **SSRF** (internal hosts / cloud metadata) | `src/openvc/fetch.py`: https-only (`:126`), blocks private/loopback/link-local/reserved/multicast/unspecified (`:49-55`) and, since v1.25.0, any other address that is not `is_global` (RFC 6598 CGNAT, #156), rejects the host if **any** resolved address is forbidden (`:58-72`), refuses redirects (`:143-144`), and **pins the socket to the validated IP** (`:75-92`) closing DNS-rebinding |
 | Ship a tiny highly-compressible status list | **Decompression bomb** (OOM DoS) | Status decode caps the *decompressed* output at 16 MiB and reads incrementally so a bomb is never materialised — `src/openvc/status/_decompress.py:23,38-40,54-66` |
@@ -178,7 +178,8 @@ boundary is attacker-controlled until a signature verifies.
   IssuerAuth `COSE_Sign1` + `x5chain`→IACA + `valueDigests`, DeviceAuth over the
   Digital Credentials API SessionTranscript. Constant-time digest compare
   (`:404`). Of the IACA/DS certificate profile, `x5c.resolve_mdoc_signer` enforces: RFC
-  5280 §6.1 path validation to the caller's IACA anchors; the DS EKU `1.0.18013.5.1.2`; a
+  5280 §6.1 path validation to the caller's IACA anchors; the DS EKU `1.0.18013.5.1.2`; a DS
+  `keyUsage`, when present, asserting `digitalSignature` (#399); a
   P-256 / P-384 / Ed25519 leaf key; and the ISO 18013-5 §9.3.3 subject equality between
   the DS and the anchor it validated to — `countryName` present exactly once on both, a
   2-character alpha-2 code, and equal; `stateOrProvinceName` equal when both carry it,
@@ -186,10 +187,10 @@ boundary is attacker-controlled until a signature verifies.
   be decoded is a typed refusal, not a bare `ValueError` (#383), and so is a DS EKU, SAN or
   public key that cannot be decoded (#430; exposed as
   `VerifiedMdoc.ds_subject` / `anchor_subject`, where `CN` / `O` are informational). The
-  rest of Annex B (DS key usage, CRL distribution point, the IACA's own fields) is not
-  checked, and the Table B.1 cross-check of the disclosed `issuing_country` /
-  `issuing_jurisdiction` against those subjects is the caller's. All structure delegates
-  to the CBOR codec (§6).
+  rest of Annex B (that a DS `keyUsage` is present and critical, the CRL distribution point,
+  the IACA's own fields) is not checked, neither is revocation (R14), and the Table B.1
+  cross-check of the disclosed `issuing_country` / `issuing_jurisdiction` against those
+  subjects is the caller's. All structure delegates to the CBOR codec (§6).
 - **JWE (HAIP encrypted response)** — `src/openvc/jwe.py`, decrypt-only.
   `alg`∈`{ECDH-ES}` and `enc`∈`{A128GCM, A256GCM}` allow-listed before crypto
   (`:41-42,122-126`); `zip` rejected → no JWE zip bombs (`:127-128`); `crit`
@@ -493,7 +494,7 @@ negative corpus are the drift alarm (see [assurance.md](assurance.md)).
 | I3 | PQ (ML-DSA) never in the default allow-list — opt-in only, switched on by exactly `True` (any other value, a configuration string `"false"` included, is a `ProofError` at construction on `VcJwtProofSuite` and a `SdJwtError` on `SdJwtVcProofSuite`, never read as truthy; #341). A non-object JWK handed to `VcJwtProofSuite` is a `ProofError`, not a bare `AttributeError` that would escape `verify_many` | `proof/vc_jwt.py:135` (`VcJwtProofSuite.__init__`, `_jwk_to_key`); `proof/sd_jwt.py` (`SdJwtVcProofSuite.__init__`) | `test_mldsa.py`, `test_vcjwt_input_hygiene.py` |
 | I4 | DI `verificationMethod` bound to the credential `issuer` DID | `verify.py:628-641` | `test_di_*` |
 | I5 | VC-JWT, and a W3C SD-JWT (a payload that names a VCDM base context, whatever its issuer `typ`), reconcile the JWT envelope with the credential (`iss`/`sub`/`jti`); every identifier a present `issuer` carries must be `iss`; with no `iss` member and a W3C `typ` (or none), the body `issuer` stands in for it (#290) | `proof/vc_jwt.py:360-381`; `issuer_identifiers` (`proof/_verify_common.py`); `_vcdm_issuer` (`proof/sd_jwt.py`) | `test_vc_jwt.py`, `test_sd_jwt_vcdm_consistency.py`, `test_sd_jwt_issuer_fallback.py` |
-| I6 | x5c leaf SAN bound to `iss`; binding after path-validation; a `dNSName` binds only an unambiguous https `iss` | `x5c.py:56-70,151-154`; `_parse_https_issuer` (`jwt_vc_issuer.py`) | `test_x5c*`, `test_sd_jwt.py:425`, `test_https_issuer_identifier.py` |
+| I6 | x5c leaf SAN bound to `iss`; binding after path-validation; a `dNSName` binds only an unambiguous https `iss`. The signer leaf is one: a `keyUsage`, when present, asserts `digitalSignature` or, on the x5c lane only, `contentCommitment`, and an x5c leaf is not a CA certificate (#399). The certificate on the result (`issuer_certificate_pem`) is the leaf that passed all of this, never one from a header that was not used (#127) | `_check_issuer_binding`, `_require_signer_leaf`, `resolve_x5c_key`, `resolve_mdoc_signer` (`x5c.py`); `_parse_https_issuer` (`jwt_vc_issuer.py`) | `test_x5c*`, `test_sd_jwt.py:425`, `test_https_issuer_identifier.py`, `test_issuer_certificate.py` |
 | I7 | Present-but-unparseable timestamp fails **closed** | `proof/_verify_common.py:84-85`; `check_jwt_temporal` (same module) | `test_di_jcs.py`, `test_sd_jwt.py:333`, `test_jose_temporal_claims.py`, `test_vc_jwt_numeric_dates.py`, `test_sd_jwt_vcdm_validity.py` |
 | I8 | `require_status=True` by default; declared-but-unresolvable status rejects, and so does a `credentialStatus` entry of an unrecognised type even next to a recognised one (`unrecognised_status_entries`, raised before any resolver runs; `require_status=False` and `check_credential_status` still skip it) | `verify.py:147,781-787` | `test_status.py`, `test_status_unrecognised_entry.py` |
 | I9 | Signing goes through the `SigningKey` protocol — no private key in-process | `proof/vc_jwt.py:75-92`; `proof/_jws.py:53` | `test_keys*` |
@@ -526,7 +527,9 @@ external reviewer should weigh. One caveat, **R7**, is an issuer-configuration g
 expired or revoked credential whose issuer made `exp` / `nbf` / status selectively
 disclosable verifies when the holder withholds them. Since #229 openvc refuses to
 *issue* such claims and rejects a presentation that *discloses* one; a withheld
-disclosure from a third-party issuer remains undetectable by design. **R9** was a wrong-accept and is resolved. Ranked by our assessment;
+disclosure from a third-party issuer remains undetectable by design. **R14** is a check
+openvc does not make: certificate revocation. **R9** was a wrong-accept and is resolved.
+Ranked by our assessment;
 items marked **✅ Resolved** have since been fixed and stay here as an audit trail.
 
 - **R1 — SD-JWT `_unpack` / `json.loads` nesting bound. ✅ Resolved in v1.20.1
@@ -992,6 +995,11 @@ items marked **✅ Resolved** have since been fixed and stay here as an audit tr
   on pyld 3.x and 0.15 s on 2.0.4, whichever of the three ends the lines; the canonical output
   is byte-identical,
   [#447](https://github.com/luisgf/openvc/issues/447), `test_ecdsa_sd_nquads_parse.py`).
+- **R14 — No certificate revocation checking. Open, documented.** openvc reads no CRL and
+  makes no OCSP request for any certificate it validates (`x5c`, `x5chain`, trust lists,
+  registration and access certificates): a revoked certificate stays accepted until it
+  expires or its anchor is removed. A deployment that needs revocation checks those
+  certificates itself and refuses the credential, or removes the anchor.
 
 ## 10. Out of scope
 

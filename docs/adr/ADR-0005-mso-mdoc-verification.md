@@ -203,4 +203,6 @@ Added with [#383](https://github.com/luisgf/openvc/issues/383) (internal securit
   data elements are the document's own claim and live in a docType-specific namespace, while
   the certificate rule is uniform; the wiki shows the two-line comparison.
 - The rest of the Annex B profile (DS key usage, CRL distribution point, the IACA's own
-  fields) is still not enforced; D7's experimental label stands.
+  fields) is still not enforced; D7's experimental label stands. *(Since #399 a DS
+  `keyUsage`, when present, must assert `digitalSignature`; that it is present and critical
+  is still not enforced.)*

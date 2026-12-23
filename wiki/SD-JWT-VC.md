@@ -199,6 +199,8 @@ result = verify_credential(sd_jwt, x5c_trust_anchors=[root])   # chains x5c -> r
 
 The leaf certificate's key must be the issuer's signing key and `iss` must appear in the
 leaf's Subject Alternative Name, or verification fails closed (see [Trust anchors](Trust)).
+The leaf's `keyUsage`, if it has one, must also allow signing, and the leaf must not be a CA
+certificate.
 
 ## Type Metadata (`vct` + `vct#integrity`)
 

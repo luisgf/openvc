@@ -269,6 +269,11 @@ class VerificationResult:
     # with the same clock and fields it enforces. Always False when the policy
     # enforces expiry. Default False so existing constructions stay valid (add-only).
     expired: bool = False
+    # The issuer's certificate in PEM: the leaf of the ``x5c`` chain that validated to
+    # ``x5c_trust_anchors``, is bound to ``issuer`` and holds the key that verified the
+    # signature. None when the key came from anywhere else, also when the token carries an
+    # ``x5c`` that was not used. Text, so that a result stays plain data (add-only).
+    issuer_certificate_pem: str | None = None
 
 
 def _schema_inner_policy(policy: VerificationPolicy) -> VerificationPolicy:
@@ -639,7 +644,7 @@ def _verify_vc_jwt(token: str, policy: VerificationPolicy, resolver: Any,
 
     suite = VcJwtProofSuite(leeway_s=policy.leeway_s, allow_pq=policy.allow_pq)
     iss, kid = suite.peek_issuer(token)
-    jwk = _resolve_jose_key_with_x5c(
+    jwk, certificate = _resolve_jose_key_with_x5c(
         token, iss, kid, sd_jwt=False, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
         x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
@@ -657,7 +662,7 @@ def _verify_vc_jwt(token: str, policy: VerificationPolicy, resolver: Any,
         format=FORMAT_VC_JWT, credential=verified.credential, claims=verified.claims,
         issuer=verified.issuer, subject=verified.subject, status=status,
         schema=schema, raw=verified,
-        expired=verified.expired)
+        expired=verified.expired, issuer_certificate_pem=certificate)
 
 
 def _verify_sd_jwt(sd_jwt: str, policy: VerificationPolicy, resolver: Any,
@@ -669,7 +674,7 @@ def _verify_sd_jwt(sd_jwt: str, policy: VerificationPolicy, resolver: Any,
 
     suite = SdJwtVcProofSuite(leeway_s=policy.leeway_s, allow_pq=policy.allow_pq)
     iss, kid = suite.peek_issuer(sd_jwt)
-    jwk = _resolve_jose_key_with_x5c(
+    jwk, certificate = _resolve_jose_key_with_x5c(
         sd_jwt, iss, kid, sd_jwt=True, resolver=resolver,
         jwt_vc_issuer_fetch=jwt_vc_issuer_fetch,
         x5c_trust_anchors=x5c_trust_anchors, now=policy.now, allow_pq=policy.allow_pq)
@@ -703,7 +708,7 @@ def _verify_sd_jwt(sd_jwt: str, policy: VerificationPolicy, resolver: Any,
         format=FORMAT_SD_JWT_VC, credential=verified.claims, claims=verified.claims,
         issuer=verified.issuer, subject=_as_str(verified.claims.get("sub")),
         key_bound=verified.key_bound, status=status, schema=schema, raw=verified,
-        expired=verified.expired)
+        expired=verified.expired, issuer_certificate_pem=certificate)
 
 
 def _verify_data_integrity(
@@ -773,10 +778,11 @@ def _di_suite(fmt: str, policy: VerificationPolicy) -> Any:
 def _resolve_jose_key_with_x5c(
     token: str, iss: str, kid: str | None, *, sd_jwt: bool, resolver: Any,
     jwt_vc_issuer_fetch: Any, x5c_trust_anchors: Any, now: Any, allow_pq: bool = False,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], str | None]:
     """Prefer an X.509 ``x5c`` header (validated to *x5c_trust_anchors* and bound to
     *iss*) when the caller opted into it and the token carries one; otherwise resolve
-    the key from the issuer (DID registry or https well-known). *allow_pq*
+    the key from the issuer (DID registry or https well-known). Returns the key and the
+    leaf certificate (PEM) that proved it, ``None`` in the second case. *allow_pq*
     (EXPERIMENTAL) accepts an ML-DSA leaf."""
     if x5c_trust_anchors is not None:
         from .proof._jws import parse_compact
@@ -784,14 +790,14 @@ def _resolve_jose_key_with_x5c(
         header, _, _, _ = parse_compact(jws)
         x5c = header.get("x5c")
         if x5c:
-            from .x5c import X5cError, resolve_x5c_key
+            from .x5c import X5cError, _resolve_x5c_signer
             try:
-                return resolve_x5c_key(x5c, iss, trust_anchors=x5c_trust_anchors, now=now,
-                                       allow_pq=allow_pq)
+                return _resolve_x5c_signer(x5c, iss, trust_anchors=x5c_trust_anchors, now=now,
+                                           allow_pq=allow_pq)
             except X5cError as exc:
                 raise KeyResolutionFailed(
                     f"x5c key resolution failed for issuer {safe_repr(iss)}: {exc}") from exc
-    return _resolve_jose_key(resolver, iss, kid, jwt_vc_issuer_fetch)
+    return _resolve_jose_key(resolver, iss, kid, jwt_vc_issuer_fetch), None
 
 
 def _resolve_jose_key(

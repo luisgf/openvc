@@ -130,7 +130,7 @@ def _self_signed(cn, key, *, not_after=_FUTURE):
 _MDOC_DS_EKU = x509.ExtendedKeyUsage([x509.ObjectIdentifier("1.0.18013.5.1.2")])
 
 
-def _ds_cert(iaca_cn, iaca_key, ds_key, *, not_after=_FUTURE, ds_eku=True):
+def _ds_cert(iaca_cn, iaca_key, ds_key, *, not_after=_FUTURE, ds_eku=True, ds_ku=None):
     builder = (x509.CertificateBuilder()
                .subject_name(_name("utopia ds test")).issuer_name(_name(iaca_cn))
                .public_key(ds_key.public_key()).serial_number(x509.random_serial_number())
@@ -138,6 +138,8 @@ def _ds_cert(iaca_cn, iaca_key, ds_key, *, not_after=_FUTURE, ds_eku=True):
                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True))
     if ds_eku:                                        # ISO 18013-5 Annex B document-signer EKU
         builder = builder.add_extension(_MDOC_DS_EKU, critical=False)
+    if ds_ku is not None:
+        builder = builder.add_extension(ds_ku, critical=True)
     return builder.sign(iaca_key, hashes.SHA256())
 
 
@@ -177,14 +179,14 @@ def _build_online(
     *, session_transcript, items=None, doc_type=DOCTYPE, mso_doc_type=None,
     digest_alg="SHA-256", valid_from=_PAST, valid_until=_FUTURE, tamper_digest_id=None,
     device_key=None, device_signature=True, wrong_device_key=False, device_mac_key=None,
-    ds_eku=True,
+    ds_eku=True, ds_ku=None,
 ):
     """A full DeviceResponse with real crypto. Returns (device_response_bytes, iaca_cert)."""
     iaca_key = ec.generate_private_key(ec.SECP256R1())
     iaca, _ = _self_signed("utopia iaca test", iaca_key)
     ds_key = ec.generate_private_key(ec.SECP256R1())
-    ds_der = _ds_cert("utopia iaca test", iaca_key, ds_key, ds_eku=ds_eku).public_bytes(
-        serialization.Encoding.DER)
+    ds_der = _ds_cert("utopia iaca test", iaca_key, ds_key, ds_eku=ds_eku,
+                      ds_ku=ds_ku).public_bytes(serialization.Encoding.DER)
     device_key = device_key or ec.generate_private_key(ec.SECP256R1())
 
     items = items or [(0, "family_name", "Doe"), (1, "document_number", "123456789"),
@@ -264,6 +266,26 @@ def test_ds_cert_without_mdoc_eku_rejected():
     dr, iaca = _build_online(session_transcript=st, ds_eku=False)
     with pytest.raises(mdoc.MdocTrustError):
         mdoc.verify_device_response(dr, trust_anchors=[iaca], session_transcript=st, now=NOW)
+
+
+@pytest.mark.parametrize("digital_signature", [True, False])
+def test_ds_cert_key_usage_must_allow_digital_signature(digital_signature):
+    # #399: a document signer whose keyUsage is present must assert digitalSignature
+    ku = x509.KeyUsage(
+        digital_signature=digital_signature, content_commitment=True, key_encipherment=False,
+        data_encipherment=False, key_agreement=False, key_cert_sign=False,
+        crl_sign=False, encipher_only=False, decipher_only=False)
+    st = dcapi_session_transcript(ORIGIN, NONCE)
+    dr, iaca = _build_online(session_transcript=st, ds_ku=ku)
+
+    def verify():
+        return mdoc.verify_device_response(
+            dr, trust_anchors=[iaca], session_transcript=st, now=NOW)
+    if digital_signature:
+        assert verify()[0].doc_type == DOCTYPE
+    else:
+        with pytest.raises(mdoc.MdocTrustError, match="does not allow digitalSignature"):
+            verify()
 
 
 def test_online_device_mac_verifies():
