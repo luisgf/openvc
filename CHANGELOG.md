@@ -4,6 +4,20 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **A presentation request with an empty DCQL `meta` constraint (`vct_values: []`) is no longer
+  within any relying-party registration**
+  ([#408](https://github.com/luisgf/openvc/issues/408)). In v1.39.0
+  `check_request_within_registration` accepted `vct_values: []` against a WRPRC registering
+  `["urn:eudi:pid:1"]`, because `all([])` is true: a wallet reading `[]` as "any type" would be
+  asked for more than was registered. An empty requested list, or one with an empty list as a
+  member (`type_values: [[]]`), now raises `RpRegistrationError`, even when the registration
+  holds the same value. Other lists, scalars and an empty `meta` are judged as before.
+  Found by the internal security review of 2026-11-07 (`test_rp_registration_empty_meta.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added

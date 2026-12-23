@@ -94,7 +94,10 @@ decision needs both cross-checks, and both fail closed:
   `path` to fall inside the paths those matching entries register. Two entries for the
   same `vct`, one granting `name` and one `age`, pool their grants: a query for both is
   in scope. An entry for another `vct`, or one whose `meta` covers only part of the
-  query's, contributes nothing. A registered container (`["address"]`)
+  query's, contributes nothing. A list in the query's `meta` that is empty
+  (`vct_values: []`), or that has an empty list as a member (`type_values: [[]]`), is never
+  covered, even by a registration that holds the same: OpenID4VP 1.0 makes these arrays
+  non-empty. A registered container (`["address"]`)
   covers its members (`["address","locality"]`); a request naming *no* claims asks for
   everything and is refused. An entry that lists no claim paths grants nothing,
   including that unrestricted ask — an omitted `claim`/`claims` is not a blanket
