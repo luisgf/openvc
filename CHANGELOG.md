@@ -4,6 +4,21 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **A trust-list selection on status no longer returns a service whose listed status has not
+  started yet** ([#411](https://github.com/luisgf/openvc/issues/411)). On v1.39.0 a `granted`
+  service with a `StatusStartingTime` in 2090 was selected at `now=2030`. `walk_lotl` and
+  `walk_lote` now leave it out, with no `problems` entry; `Select.matches` takes a keyword
+  `now` (a subclass that overrides it must accept it), and `TrustServiceAnchor` gains
+  `status_starting_time`. A malformed value in an XML list is now a `TrustListParseError`
+  (a `"parse"` problem), as on the LoTE lane. With `select=None` or `statuses=None` the
+  service is still returned. A service that is `granted` today and listed as `withdrawn`
+  from a future date is not selected: the history is not read. Found by the internal
+  security review of 2026-11-07 (`test_trustlist_status_starting_time.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added

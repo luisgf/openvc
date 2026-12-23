@@ -502,8 +502,10 @@ def _parse_service(
     if "ServiceStatus" in info:
         service_status = _require_str(
             info["ServiceStatus"], f"{ctx}.ServiceInformation.ServiceStatus")
+    starts = None
     if "StatusStartingTime" in info:
-        _datetime_z(info["StatusStartingTime"], f"{ctx}.ServiceInformation.StatusStartingTime")
+        starts = _datetime_z(
+            info["StatusStartingTime"], f"{ctx}.ServiceInformation.StatusStartingTime")
     if "ServiceInformationExtensions" in info:
         _reject_critical_extensions(
             info["ServiceInformationExtensions"],
@@ -513,7 +515,8 @@ def _parse_service(
     return [
         TrustServiceAnchor(
             certificate=cert, service_type=service_type, service_status=service_status,
-            tsp_name=te_name, service_name=names[0], territory=territory)
+            tsp_name=te_name, service_name=names[0], territory=territory,
+            status_starting_time=starts)
         for cert in certs
     ]
 
@@ -550,7 +553,8 @@ def consume_lote(
     freshness**: staging an expired or **closed** list (``NextUpdate`` in the
     past, or null per clause 6.3.15) is :func:`walk_lote`'s job, mirroring the
     119 612 lane's ``consume_trust_list``/``walk_lotl`` split. A caller using
-    ``consume_lote`` directly must check ``next_update`` itself."""
+    ``consume_lote`` directly must check ``next_update`` itself, and each service's
+    ``status_starting_time`` (or use :meth:`~openvc.trustlist.Select.matches`)."""
     if isinstance(token, (bytes, bytearray)):
         try:
             token = bytes(token).decode("ascii")
@@ -798,7 +802,9 @@ def walk_lote(
     verification). With no profile, the default keeps everything (the EU
     profiles forbid ``ServiceStatus``, so the 119 612 lane's granted-status
     default would drop every anchor). Pass an explicit :class:`Select` to
-    filter differently, or ``select=None`` for every admitted anchor.
+    filter differently, or ``select=None`` for every admitted anchor. A *select*
+    with *statuses* also leaves out a service whose ``StatusStartingTime`` is after
+    *now*, as in :func:`~openvc.trustlist.walk_lotl`.
     ``max_lists`` caps the total lists consumed (root + pointed)."""
     if select is _DERIVED_SELECT:
         select = (Select(service_types=profile.anchor_service_types)
@@ -827,7 +833,7 @@ def walk_lote(
     anchors: list[TrustServiceAnchor] = []
     for provider in root.providers:
         for svc in provider.services:
-            if select is None or select.matches(svc):
+            if select is None or select.matches(svc, now=instant):
                 anchors.append(svc)
 
     visited = {lote_url}
@@ -870,7 +876,7 @@ def walk_lote(
             continue
         for provider in pointed.providers:
             for svc in provider.services:
-                if select is None or select.matches(svc):
+                if select is None or select.matches(svc, now=instant):
                     anchors.append(svc)
 
     return TrustAnchorSet(anchors=tuple(anchors), problems=tuple(problems))

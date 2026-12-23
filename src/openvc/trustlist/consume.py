@@ -81,16 +81,30 @@ class ServiceType:
 class Select:
     """A filter over trust services. A ``None`` facet matches everything; a set
     restricts to its members. The default (see :data:`DEFAULT_SELECT`) keeps
-    ``granted`` qualified-CA services — the ones that issue EUDI issuer certs."""
+    ``granted`` qualified-CA services — the ones that issue EUDI issuer certs.
+
+    A *statuses* set also judges when the status takes effect: a service whose
+    ``status_starting_time`` is in the future is not selected (#411). With
+    ``statuses=None`` the start is not judged."""
     service_types: frozenset[str] | None = None
     statuses: frozenset[str] | None = None
     territories: frozenset[str] | None = None
 
-    def matches(self, anchor: TrustServiceAnchor) -> bool:
+    def matches(self, anchor: TrustServiceAnchor, *, now: datetime | None = None) -> bool:
+        """Whether *anchor* passes every facet. When *statuses* is set, the listed
+        status must also be in effect at *now* (``None``: the current time; naive is
+        UTC): ``status_starting_time`` absent or not after it. A *now* that is not a
+        ``datetime`` is a :class:`TrustListError`."""
         if self.service_types is not None and anchor.service_type not in self.service_types:
             return False
-        if self.statuses is not None and anchor.service_status not in self.statuses:
-            return False
+        if self.statuses is not None:
+            if anchor.service_status not in self.statuses:
+                return False
+            # ETSI TS 119 612 clause 5.5.5: a later start is a status not yet held (#411).
+            instant = utc_instant(now, error=TrustListError)
+            start = anchor.status_starting_time
+            if start is not None and start > instant:
+                return False
         if self.territories is not None and (anchor.territory or "") not in self.territories:
             return False
         return True
@@ -129,7 +143,11 @@ def consume_trust_list(
     null per ETSI TS 119 612 clause 5.3.15) is :func:`walk_lotl`'s job, as on the
     LoTE lane (``consume_lote`` / ``walk_lote``). A closed list comes back with its
     services attached and ``next_update is None``; a caller using
-    ``consume_trust_list`` directly must check ``next_update`` itself."""
+    ``consume_trust_list`` directly must check ``next_update`` itself.
+
+    Services are returned whatever their ``status_starting_time``: a caller who reads
+    them directly must check that the listed status has started, or use
+    :meth:`Select.matches`."""
     if verify_signature is None:
         raise TrustListSignatureUnavailable(
             "no verify_signature callback given; a trust list is never trusted "
@@ -169,7 +187,12 @@ def walk_lotl(
     after its ``ListIssueDateTime`` (clause 5.3.15), or whose ``ListIssueDateTime`` is
     absent or not a UTC date-time (stage ``"expired"``, #432) — never silently
     trusted (ADR-0003 D6). A closed or expired LOTL stops the walk with that one problem.
-    Pass *now* to pin the expiry evaluation instant."""
+    A *select* with *statuses* (the default has one) also leaves out a service whose
+    ``StatusStartingTime`` is after *now* — the listed status is not in effect yet; no
+    ``problems`` entry, as for any other service not selected. With ``select=None`` or
+    ``statuses=None`` it is returned, so check ``status_starting_time`` (or use
+    :meth:`Select.matches`). A malformed ``StatusStartingTime`` is a ``"parse"`` problem.
+    Pass *now* to pin the instant for both the expiry and the status-start checks."""
     instant = utc_instant(now, error=TrustListError)   # naive is UTC; a bad pin is typed
     problems: list[TrustListProblem] = []
 
@@ -216,7 +239,7 @@ def walk_lotl(
             continue
         for provider in tl.providers:
             for svc in provider.services:
-                if select is None or select.matches(svc):
+                if select is None or select.matches(svc, now=instant):
                     anchors.append(svc)
 
     return TrustAnchorSet(anchors=tuple(anchors), problems=tuple(problems))
