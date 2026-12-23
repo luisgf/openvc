@@ -32,6 +32,7 @@ harness directly on the shared CBOR decoder.
 | LEB128 varint | `read_varint` | `test_fuzz_codecs.py:86-92` |
 | bitstring status (MSB-first) | `encode_bitstring`/`decode_bitstring` | `test_fuzz_codecs.py:95-114` |
 | token status list (LSB-first) | `encode_status_list`/`decode_status_list` | `test_fuzz_codecs.py:101-152` |
+| CMS seal of the EBSI key list | `read_seal` and `verify` on arbitrary bytes; mutations of the live seal (none may authenticate another document); generated attributes that are genuinely signed; well-formed DER in the wrong place; mutations of a pinned certificate; exhaustively, every prefix and every flipped bit of the live seal | `test_ebsi_tnl_seal.py` (`test_fuzz_*`, `test_every_prefix_of_the_live_seal_is_refused`, `test_every_flipped_bit_of_the_live_seal_is_refused_outside_the_embedded_certificate`) |
 | OpenPGP signature files, packets, subpackets, MPIs (EBSI TNL reader) | `read_signatures`, `_packets`, `_subpackets`, `_mpi` on arbitrary bytes; every prefix and structure-aware flips, inserts, deletes and truncations of the real `.sig` files (an accepted mutation must give the identical result) | `test_ebsi_tnl_synthetic.py` (`test_fuzz_signature_reader_on_arbitrary_bytes`, `test_fuzz_the_low_level_readers`, `test_fuzz_mutated_signature_files_give_the_same_answer_or_a_typed_error`, `test_every_prefix_of_a_key_block_and_a_signature_file_is_typed`) |
 | OpenPGP armor and key blocks | `dearmor`, `read_public_key_block` on arbitrary text; mutations of the real blocks (the same fingerprint must mean the same key) | `test_ebsi_tnl_synthetic.py` (`test_fuzz_dearmor_and_key_block_reader_on_arbitrary_text`, `test_fuzz_mutated_key_blocks_give_the_same_key_or_a_typed_error`) |
 | TNL verifier and schema | `verify_node_list` on arbitrary bytes; `_parse_list` / `_parse_key_list` on generated and near-valid JSON (an accepted document must honour every rule) | `test_ebsi_tnl_synthetic.py` (`test_fuzz_the_verifier_on_arbitrary_bytes`, `test_fuzz_the_schema_validators_on_generated_json`, `test_fuzz_near_valid_node_lists_are_accepted_well_formed_or_typed`) |
@@ -77,6 +78,7 @@ facing parser is currently guarded by **example-based negative tests only**.
 | `jwe` | ❌ | ✅ rich (`test_jwe.py:167-294`) | **Gap** |
 | `trustlist/parse` (XML) | ❌ | ✅ XXE/entity-bomb/oversize (`test_trustlist.py:104-144`) | **Gap** |
 | `trustlist/xades` (XML) | ❌ | ✅ DTD/tamper/forged (`test_trustlist_xades.py:123-229`) | **Gap** |
+| `openvc_ebsi/_cms` (the seal on the EBSI key list) | ✅ (derandomized Hypothesis, `test_ebsi_tnl_seal.py`) | ✅ the two real seals and tampered copies; a table of attribute and structure rules against seals the test writer signs; validity period at both ends; 122-mutant check | Strong |
 | `openvc_ebsi/_openpgp` + `nodes` (EBSI Trusted Nodes List) | ✅ (derandomized Hypothesis, `test_ebsi_tnl_synthetic.py`) | ✅ the real chain and every tamper the ADR measured (`test_ebsi_tnl_golden.py`); a profile table, framing lies, MPIs, armor and 103 schema cases against chains the test writer signs; 61-mutant check | Strong |
 
 **Highest-value property-fuzz targets:** `cose`, `mdoc`, `jwe`, and the two XML
@@ -268,7 +270,7 @@ Example-based, but broad. Representative anchors:
   `api-pilot.ebsi.eu`, `tnl.ebsi.eu.example`, `tnl.ebsi.eu@api.ebsi.iti.gr`) and takes no
   `allowed_hosts`; `for_ebsi("legacy-pilot")` refuses `tnl.ebsi.eu`; `get_tnl_files` refuses a
   client that allows any other host, or none, before any request, issues exactly four
-  requests in a fixed order (never for the pinned key), is all-or-nothing, and replays
+  requests in a fixed order (never for the pinned certificate), is all-or-nothing, and replays
   the recorded `tnl.ebsi.eu` header sets; no client keeps a cookie jar (#317), `for_tnl()` included; a `deadline_s`
   above a day, `10**400`, `1e300`, `NaN` and `inf` are `HttpError` before any request; a client
   cap of `2**63` to `10**30` still decodes; and a loopback server that drips its headers past
@@ -458,6 +460,49 @@ waves (milestones #9–#10) were the broadest sweeps; the per-issue fixes since
 (v1.25.0–v1.31.2) are filed by theme below.
 
 **EBSI Trusted Nodes List verifier (ADR-0009)**
+- `#464` — *a new root of trust and a second hand-written parser of attacker bytes* —
+  `openvc_ebsi._cms` checks Europeum's qualified seal over the key list with a pinned
+  certificate. The signature over the signed attributes is checked first, with the pinned key,
+  and only then are the attributes parsed. Checked before review:
+  - The two seals Europeum has published verify, here and with `openssl cms -verify` 3.5.9 and
+    4.1.0, with and without `-cades`. Five tampered variants are refused by both.
+  - Each check of the new code was removed in turn (75 mutants). Every one made a test fail.
+  - 60,000 altered certificates were loaded as pins. 736 of them raised
+    `x509.InvalidVersion` or `UnsupportedAlgorithm`, which are not `ValueError`: loading a pin
+    turns any exception of the backend into a typed error for that reason.
+- `#464` review pass — *two independent reviews, of the reader and of the chain with its daily
+  watch; nothing exploitable from the wire with the shipped pin*. A differential run against
+  OpenSSL 4.1.0 (258,353 altered seals) found no seal that the reader accepts and OpenSSL refuses,
+  other than changes in parts nothing reads or in values the pinned key itself signed. 23,940
+  combinations of arguments and 236,250 of replay state agreed with an independent model. What
+  they did find, each reproduced and fixed with a test:
+  - **A pin with an RSA exponent of 1 could be loaded** (medium; needs a caller to pin such a
+    certificate, and `cryptography` 45 to 49, which openvc supports): anyone can then make a seal
+    that verifies. An even exponent, or one below 3, is now refused whatever the backend does.
+  - **`SealAnchor.from_certificate` could pin another certificate than the one given** (medium;
+    same condition): DER bytes that hold the PEM text of a second certificate, in a comment for
+    example, were read as PEM. In the same function, a PEM text with a valid certificate and a
+    truncated one pinned the first in silence. DER is now told by its first two octets, and PEM
+    must have exactly one block.
+  - **The daily watch would have been green one second before an outage** (medium; test code):
+    it compared the date with the longest-lived pin, not with the one that made the served seal,
+    so pinning the successor silenced it. It now follows the pin of the served seal.
+  - **The watch hid the one thing a renewal needs** (low; test code): with a new seal by a new
+    certificate it stopped at the signature error, before printing the new fingerprint. It also
+    checked `preprod` alone, and a failure to read `seal-cert.pem` was an error with no file name.
+  - **A certificate restricted to RSASSA-PSS was accepted as a pin** (low), though no seal of the
+    profile can be made with it. The mistake would have shown on the day of the switch.
+  - **A huge integer as a floor raised a bare `ValueError`** (low): it was written whole into an
+    error message.
+  - **Test gaps** (low): 26 of 671 automatic mutants of the reader changed a verdict or an error
+    class and no test noticed; the rule that each input is copied once was tested for `tnl.json`
+    alone. After the review round, 122 mutants of the verifier and 23 of the watch all fail a test.
+  - **Claims that were too strong** (low), in docstrings and the wiki, corrected.
+- `#464` — *known limits*. No revocation check, no path to the EU Trusted Lists. The sealed
+  document names no environment and no purpose. A signature made without signed attributes, over
+  a file that is itself an encoded set of attributes, reads as a seal (RFC 5652 section 5.4; CAdES
+  forbids it to the sealer). Valid CMS outside the profile is refused: two signers, a key
+  identifier, RSA-PSS, another digest, revocation data. ADR-0009 D9 has the reasons.
 - `#319` — *a new trust root and a new hand-written parser of attacker bytes* —
   `openvc_ebsi.nodes.verify_node_list` over a minimal OpenPGP reader. Built to the order
   "a stage never reads bytes the previous one did not authenticate": only the two `.sig` files

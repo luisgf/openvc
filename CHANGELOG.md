@@ -4,6 +4,71 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.40.0] — unreleased
+
+### Added
+
+- **`verify_node_list` checks Europeum's qualified electronic seal, so the EBSI Trusted Nodes List
+  verifies again** ([#464](https://github.com/luisgf/openvc/issues/464),
+  [ADR-0009](docs/adr/ADR-0009-ebsi-core-api-v1-and-node-trust.md) D9).
+  - **The problem.** In December 2026 Europeum replaced the OpenPGP signature on
+    `trusted-keys.json` by a seal, `trusted-keys.p7s`. openvc 1.37.0 to 1.39.0 cannot check it
+    and refuse every current list. They fail closed: nothing forged was accepted.
+  - **How to use it.** Pass `keys_seal=` (the bytes of `trusted-keys.p7s`) where you passed
+    `keys_sig=`. `get_tnl_files()` already fetches it.
+  - **What is trusted.** The seal certificate itself, pinned whole in `EUROPEUM_SEAL_ANCHORS`. Any
+    one of up to 8 pins is enough, and `seal_anchors=` takes your own
+    (`SealAnchor.from_certificate(pem_or_der)`).
+  - **The pin expires on 2027-10-29T13:18:03Z.** From then on this version refuses every list:
+    upgrade before that to a release that pins the successor, or pass it yourself.
+  - **What is accepted.** One profile, read by a new bounded parser with no new dependency:
+    detached CMS in DER at CAdES baseline B-B, one signer, SHA-256, RSA PKCS #1 v1.5. Anything
+    else is a `CmsError`.
+  - **What is not checked.** Revocation, the issuing CA and the EU Trusted Lists: the pin replaces
+    them. A seal certificate revoked by its CA keeps verifying until a release drops the pin.
+  - **New errors**, all `NodeListError`: `CmsError` (a `NodeListMalformed`),
+    `NodeListSealExpired`, `NodeListSealNotYetValid`. The last two are about the pin, so an
+    `except NodeListExpired` or `except NodeListNotYetValid` does not catch them.
+  - **Tests.** `tests/test_ebsi_tnl_seal.py`, and the live files of 2026-12-23 in
+    `tests/test_ebsi_tnl_golden.py`. OpenSSL 3.5.9 and 4.1.0 accept the same seals.
+
+### Changed
+
+- **`verify_node_list` has no default OpenPGP anchor any more, and its version floors are now 5 for
+  the node list and 3 for the key list** (they were 4 and 1).
+  - **What breaks.** A 1.39.0 call that passes `keys_sig=` and no `anchor=` is now a
+    `NodeListConfigError` that names `keys_seal=`. One that passes its own `anchor=` still works,
+    but EBSI's chain of October 2026 also needs `list_floor=4` and `keys_floor=1`. Leaving
+    `keys_sig=` out is a `NodeListConfigError` too, where it was a `TypeError`.
+  - **Why this is a MINOR.** The versioning policy makes "a default that changes a security
+    decision" MAJOR. The maintainer took this one in a MINOR on 2026-12-23 because the old
+    default could only verify key list version 1. EBSI stopped serving that version on
+    2026-12-14, so no such call can succeed on a current list.
+  - **Why the floors matter now.** Node list version 4 is valid until 2027-01-04 and its two
+    signers are still custodians. For a caller that stores nothing, the floor is what refuses a
+    replay of it.
+- **`openvc_ebsi.http.get_tnl_files()` returns `trusted-keys.p7s` in place of
+  `trusted-keys.json.sig`**, which now answers 404 (`TNL_FILES`, `TNL_MAX_BYTES`). An ETag stored
+  under the old name is refused with an `HttpError`: drop it.
+
+### Deprecated
+
+- **The OpenPGP key-list lane of `openvc_ebsi.nodes`**: the `keys_sig=` and `anchor=` arguments of
+  `verify_node_list`, `Anchor` and `EUROPEUM_KEY_LIST_ANCHOR`. Use `keys_seal=`, `seal_anchors=`,
+  `SealAnchor` and `EUROPEUM_SEAL_ANCHORS`. `keys_sig=` still works with an explicit `anchor=` and
+  emits a `DeprecationWarning`. The earliest release that may remove them is 2.0.
+
+### Fixed
+
+- **A custodian key block with more than one empty line after its BEGIN line is read**
+  ([#464](https://github.com/luisgf/openvc/issues/464)).
+  - **The bug.** The armor reader accepted exactly one. The third custodian of key list version 3
+    has two, and one unreadable block refuses the whole key list, so the seal alone would not
+    have been enough.
+  - **The fix.** One or more empty lines are accepted there, and nowhere else.
+  - **Tests.** The live key list in `tests/test_ebsi_tnl_golden.py`; the armor cases in
+    `tests/test_ebsi_tnl_synthetic.py`.
+
 ## [1.39.0] — 2026-12-05
 
 ### Added

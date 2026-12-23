@@ -2,17 +2,22 @@
 tests/test_ebsi_tnl_synthetic.py — the Trusted Nodes List verifier against CHAINS WE SIGN
 (issue #319, ADR-0009 D2/D3).
 
-The recorded chain (test_ebsi_tnl_golden.py) has exactly one version of each document and
-one profile of OpenPGP. Everything that needs a different signed document lives here: a
+The recorded chains (test_ebsi_tnl_golden.py) have a few versions of each document and one
+profile of OpenPGP. Everything that needs a different signed document lives here: a
 test-only in-memory OpenPGP writer (``cryptography`` only, throwaway keys, no bytes
 committed — they differ on every run and no test pins them) builds valid chains and then
-deliberately broken ones.
+deliberately broken ones. The key list is sealed, as Europeum's is, by a small CAdES writer
+with a throwaway certificate; the seal itself is tested in test_ebsi_tnl_seal.py. A few tests
+go through the deprecated lane instead, where an OpenPGP key signs the key list
+(``call_openpgp``).
 
 Because the reader never verifies a self-signature, the writer emits structurally valid
-self- and binding signatures with arbitrary values; only the detached signatures over the
-two JSON documents are real. ``tests/`` is not a package, so this writer is not shared.
-Every check that a hostile input is refused asserts the EXACT class (``type(exc) is X``),
-so a test cannot pass on an earlier, unrelated failure.
+self- and binding signatures with arbitrary values; only the seal and the detached signatures
+over the two JSON documents are real. ``tests/`` is not a package, so these writers are not
+shared. The chains carry their own version numbers and pass their own floors, so raising the
+shipped floors at a release does not touch this file. Every check that a hostile input is
+refused asserts the EXACT class (``type(exc) is X``), so a test cannot pass on an earlier,
+unrelated failure.
 """
 from __future__ import annotations
 
@@ -29,9 +34,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.x509.oid import NameOID
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -46,12 +53,20 @@ from openvc_ebsi.errors import (
     NodeListMalformed,
     NodeListNotYetValid,
     NodeListRollback,
+    NodeListSealExpired,
+    NodeListSealNotYetValid,
     NodeListSignatureError,
     NodeListStale,
     NodeListThresholdError,
     OpenPgpError,
 )
-from openvc_ebsi.nodes import Accepted, Anchor, verify_node_list
+from openvc_ebsi.nodes import (
+    EUROPEUM_KEY_LIST_ANCHOR,
+    Accepted,
+    Anchor,
+    SealAnchor,
+    verify_node_list,
+)
 
 FIX = Path(__file__).parent / "fixtures" / "ebsi" / "tnl"
 SYN_NOW = datetime(2026, 11, 15, 12, 0, 0, tzinfo=timezone.utc)
@@ -159,10 +174,52 @@ def block(key: Key, *extra: bytes, self_sig: bytes | None = None) -> str:
 
 
 # ======================================================================================
+# the seal over the key list: one valid CAdES B-B shape (test_ebsi_tnl_seal.py has the rest)
+# ======================================================================================
+def der(tag: int, *parts: bytes) -> bytes:
+    body = b"".join(parts)
+    if len(body) < 128:
+        return bytes([tag, len(body)]) + body
+    size = len(body).to_bytes((len(body).bit_length() + 7) // 8, "big")
+    return bytes([tag, 0x80 | len(size)]) + size + body
+
+
+ID_DATA = der(6, bytes.fromhex("2a864886f70d010701"))
+SHA256_ID = der(0x30, der(6, bytes.fromhex("608648016503040201")))
+RSA_ID = der(0x30, der(6, bytes.fromhex("2a864886f70d010101")), b"\x05\x00")
+SEAL_NAME = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Throwaway Seal")])
+SEAL_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+SEAL_DER = (x509.CertificateBuilder().subject_name(SEAL_NAME).issuer_name(SEAL_NAME)
+            .public_key(SEAL_KEY.public_key()).serial_number(0x5EA1)
+            .not_valid_before(datetime(2026, 1, 1)).not_valid_after(datetime(2036, 1, 1))
+            .sign(SEAL_KEY, hashes.SHA256()).public_bytes(Encoding.DER))
+
+
+def seal(document: bytes) -> bytes:
+    """A detached seal over *document*, made with the throwaway certificate."""
+    def attribute(pkcs9: str, value: bytes) -> bytes:
+        return der(0x30, der(6, bytes.fromhex("2a864886f70d0109" + pkcs9)), der(0x31, value))
+
+    attributes = b"".join(sorted([
+        attribute("03", ID_DATA),
+        attribute("04", der(4, hashlib.sha256(document).digest())),
+        attribute("05", der(0x17, b"261101000000Z")),
+        attribute("10022f", der(0x30, der(0x30, der(0x30, der(
+            4, hashlib.sha256(SEAL_DER).digest())))))]))
+    signature = SEAL_KEY.sign(der(0x31, attributes), padding.PKCS1v15(), hashes.SHA256())
+    signer = der(0x30, b"\x02\x01\x01", der(0x30, SEAL_NAME.public_bytes(), b"\x02\x02\x5e\xa1"),
+                 SHA256_ID, der(0xA0, attributes), RSA_ID, der(4, signature))
+    signed = der(0x30, b"\x02\x01\x01", der(0x31, SHA256_ID), der(0x30, ID_DATA),
+                 der(0xA0, SEAL_DER), der(0x31, signer))
+    return der(0x30, der(6, bytes.fromhex("2a864886f70d010702")), der(0xA0, signed))
+
+
+# ======================================================================================
 # chains
 # ======================================================================================
-ANCHOR = Key(1_790_000_001)
+SYN_SEAL_ANCHOR = SealAnchor(SEAL_DER)
 CUST = [Key(1_790_000_010 + i) for i in range(4)]
+ANCHOR = Key(1_790_000_001)                                # the deprecated lane's anchor
 SYN_ANCHOR = Anchor(ANCHOR.fp, "P-256", ANCHOR.point)
 
 
@@ -196,18 +253,25 @@ def make_keys(custodians: list[Key], threshold: Any, version: int = 1,
 @dataclass(frozen=True)
 class Bundle:
     keys: bytes
-    keys_sig: bytes
+    keys_seal: bytes
     tnl: bytes
     tnl_sig: bytes
     custodians: tuple[Key, ...]
 
     def call(self, **over: Any) -> Any:
         args: dict[str, Any] = dict(
-            tnl=self.tnl, tnl_sig=self.tnl_sig, keys=self.keys, keys_sig=self.keys_sig,
-            environment="prod", now=SYN_NOW, last_accepted_list=None, last_accepted_keys=None,
-            anchor=SYN_ANCHOR)
+            tnl=self.tnl, tnl_sig=self.tnl_sig, keys=self.keys, environment="prod", now=SYN_NOW,
+            last_accepted_list=None, last_accepted_keys=None, list_floor=4, keys_floor=1)
+        if "keys_sig" not in over:
+            args.update(keys_seal=self.keys_seal, seal_anchors=(SYN_SEAL_ANCHOR,))
         args.update(over)
         return verify_node_list(**args)
+
+    def call_openpgp(self, **over: Any) -> Any:
+        """The same chain through the deprecated lane: the key list signed by ANCHOR."""
+        with pytest.deprecated_call():
+            return self.call(**{"keys_sig": sig_packet(ANCHOR, self.keys),
+                                "anchor": SYN_ANCHOR, **over})
 
     def with_tnl(self, raw: bytes, signers: list[Key] | None = None) -> Bundle:
         """The same chain with *raw* as the node list, signed by *signers*."""
@@ -215,7 +279,7 @@ class Bundle:
         return replace(self, tnl=raw, tnl_sig=b"".join(sig_packet(k, raw) for k in who))
 
     def with_keys(self, raw: bytes) -> Bundle:
-        return replace(self, keys=raw, keys_sig=sig_packet(ANCHOR, raw))
+        return replace(self, keys=raw, keys_seal=seal(raw))
 
 
 _DEFAULT = object()
@@ -229,8 +293,7 @@ def bundle(custodians: list[Key] | None = None, threshold: Any = _DEFAULT, *, ke
                             keys_version, blocks))
     tnl = encode(tnl_doc or make_tnl())
     who = cust if signers is None else signers
-    return Bundle(keys, sig_packet(ANCHOR, keys), tnl,
-                  b"".join(sig_packet(k, tnl) for k in who), tuple(cust))
+    return Bundle(keys, seal(keys), tnl, b"".join(sig_packet(k, tnl) for k in who), tuple(cust))
 
 
 def raises(exc: type[Exception], fn: Callable[[], Any]) -> Exception:
@@ -251,6 +314,7 @@ def test_the_writer_chain_verifies_for_every_environment() -> None:
         r = b.call(environment=env)
         assert len(r.nodes) == count and r.environment == env
         assert r.hosts == frozenset(f"{PREFIX[env][8:]}n{i}.example.org" for i in range(count))
+        assert b.call_openpgp(environment=env) == r        # the deprecated lane, same answer
     assert r.accepted_keys == Accepted(1, hashlib.sha256(b.keys).hexdigest())
 
 
@@ -263,9 +327,10 @@ def test_the_writer_fingerprint_matches_the_readers_recomputation() -> None:
 def test_every_old_format_length_type_is_read(kind: int) -> None:
     keys = encode(make_keys(CUST[:2], 2))
     tnl = encode(make_tnl())
-    b = Bundle(keys, sig_packet(ANCHOR, keys, kind), tnl,
+    b = Bundle(keys, seal(keys), tnl,
                b"".join(sig_packet(k, tnl, kind) for k in CUST[:2]), tuple(CUST[:2]))
     assert b.call().version == 4
+    assert b.call_openpgp(keys_sig=sig_packet(ANCHOR, keys, kind)).version == 4
     # and in a key block: the same packets framed with the longer lengths
     blk = armor(pkt(6, CUST[0].body, kind) + pkt(13, b"uid", kind))
     assert _openpgp.read_public_key_block(blk).fingerprint == CUST[0].fp
@@ -374,8 +439,7 @@ def test_a_stranger_with_garbage_values_is_skipped_and_never_verified(
 
     monkeypatch.setattr(_openpgp, "verify", counting)
     assert replace(b, tnl_sig=garbage + b.tnl_sig).call().version == 4
-    custodian_calls = [fp for fp in calls if fp != ANCHOR.fp]    # the anchor checked the key list
-    assert sorted(custodian_calls) == sorted(c.fp for c in CUST[:2])   # the stranger cost no ECDSA
+    assert sorted(calls) == sorted(c.fp for c in CUST[:2])         # the stranger cost no ECDSA
 
 
 def test_one_bad_signature_by_an_allowed_key_rejects_the_whole_file() -> None:
@@ -386,16 +450,17 @@ def test_one_bad_signature_by_an_allowed_key_rejects_the_whole_file() -> None:
 
 def test_the_anchor_cannot_sign_the_node_list_and_a_custodian_cannot_sign_the_key_list() -> None:
     b = bundle()
-    raises(NodeListThresholdError, lambda: replace(b, tnl_sig=sig_packet(ANCHOR, b.tnl)).call())
-    raises(NodeListSignatureError,
-           lambda: replace(b, keys_sig=sig_packet(CUST[0], b.keys)).call())
+    from_anchor = replace(b, tnl_sig=sig_packet(ANCHOR, b.tnl))
+    raises(NodeListThresholdError, from_anchor.call)
+    raises(NodeListThresholdError, from_anchor.call_openpgp)
+    raises(NodeListSignatureError, lambda: b.call_openpgp(keys_sig=sig_packet(CUST[0], b.keys)))
 
 
 def test_a_second_anchor_signature_must_also_verify() -> None:
     b = bundle()
-    bad = sig_packet(ANCHOR, b.keys, r_s=(3, 5))
-    raises(NodeListSignatureError, lambda: replace(b, keys_sig=b.keys_sig + bad).call())
-    assert replace(b, keys_sig=b.keys_sig + b.keys_sig).call().version == 4
+    good, bad = sig_packet(ANCHOR, b.keys), sig_packet(ANCHOR, b.keys, r_s=(3, 5))
+    raises(NodeListSignatureError, lambda: b.call_openpgp(keys_sig=good + bad))
+    assert b.call_openpgp(keys_sig=good + good).version == 4
 
 
 # ======================================================================================
@@ -537,7 +602,16 @@ def test_lying_or_truncated_point_mpis_are_open_pgp_errors(mpi_bytes: bytes) -> 
 @pytest.mark.parametrize("armored,why", [
     ("", "empty"),
     ("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n-----END PGP PUBLIC KEY BLOCK-----\n", "no data"),
+    ("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n\n\n-----END PGP PUBLIC KEY BLOCK-----\n",
+     "only empty lines"),
+    (armor(KEY0).replace("\n\n", "\n", 1), "no empty line after BEGIN"),
+    (armor(KEY0).replace("\n\n", "\n \n", 1), "a space for the empty line"),
+    (armor(KEY0).replace("\n\n", "\n\n \n", 1), "a space for the second empty line"),
     (armor(KEY0).replace("\n\n", "\nVersion: x\n\n", 1), "armor header line"),
+    (armor(KEY0).replace("\n\n", "\n\nVersion: x\n\n", 1), "armor header after an empty line"),
+    (armor(KEY0).replace("\n=", "\n\n=", 1), "empty line before the CRC line"),
+    (armor(KEY0).replace("\n-----END", "\n\n-----END"), "empty line before END"),
+    (armor(KEY0)[:110] + "\n\n" + armor(KEY0)[110:], "empty line inside the data"),
     (armor(KEY0).replace("\n", "\r\n"), "CRLF"),
     (armor(KEY0).rstrip("\n"), "no final newline is fine"),     # accepted: one final LF optional
     (armor(KEY0) + "\n", "two final newlines"),
@@ -556,6 +630,18 @@ def test_armor_outside_the_recorded_shape_is_refused(armored: str, why: str) -> 
         assert _openpgp.read_public_key_block(armored).fingerprint == CUST[0].fp
         return
     raises(OpenPgpError, lambda: _openpgp.read_public_key_block(armored))
+
+
+@pytest.mark.parametrize("empty_lines", [1, 2, 3, 50])
+def test_more_than_one_empty_line_after_begin_is_accepted(empty_lines: int) -> None:
+    """GnuPG 2.5.24 reads such a block, and a recorded custodian block has two empty lines."""
+    armored = armor(KEY0).replace("\n\n", "\n" * (empty_lines + 1), 1)
+    assert armored.split("\n")[1:empty_lines + 1] == [""] * empty_lines
+    assert _openpgp.dearmor(armored) == KEY0
+    assert bundle(blocks={0: armored}).call().version == 4
+    # the cap on the whole text still bounds them
+    raises(OpenPgpError, lambda: _openpgp.dearmor(
+        armor(KEY0).replace("\n\n", "\n" * _openpgp.MAX_ARMOR_CHARS, 1)))
 
 
 def test_armor_without_a_crc_line_is_accepted_and_with_one_it_is_checked() -> None:
@@ -744,7 +830,7 @@ def test_a_packet_flood_stops_at_the_cap_before_any_ecdsa(monkeypatch: pytest.Mo
     monkeypatch.setattr(_openpgp, "verify",
                         lambda sig, doc, key: calls.append(key.fingerprint) or real(sig, doc, key))
     raises(OpenPgpError, lambda: replace(b, tnl_sig=flood).call())
-    assert calls == [ANCHOR.fp]                 # only the anchor's check of the key list ran
+    assert calls == []
 
 
 def test_the_number_of_ecdsa_checks_is_bounded_by_the_packet_cap(
@@ -758,8 +844,7 @@ def test_the_number_of_ecdsa_checks_is_bounded_by_the_packet_cap(
     monkeypatch.setattr(_openpgp, "verify",
                         lambda sig, doc, key: calls.append(key.fingerprint) or real(sig, doc, key))
     raises(NodeListThresholdError, lambda: replace(b, tnl_sig=full).call())   # one signer of 2
-    assert calls.count(CUST[0].fp) == _openpgp.MAX_PACKETS
-    assert len(calls) == _openpgp.MAX_PACKETS + 1                  # plus the anchor's check
+    assert calls == [CUST[0].fp] * _openpgp.MAX_PACKETS
 
 
 # ======================================================================================
@@ -780,7 +865,7 @@ def test_old_key_list_replay_is_accepted_by_a_stateless_caller_and_stopped_by_th
     old, new = _rotation()
     fresh_old = old.with_tnl(encode(make_tnl(version=5)))             # signed by the retired keys
     assert fresh_old.call(list_floor=1, keys_floor=1).version == 5    # accepted: the hole
-    raises(NodeListRollback, lambda: fresh_old.call(keys_floor=2))    # the shipped-floor bound
+    raises(NodeListRollback, lambda: fresh_old.call(keys_floor=2))    # what a shipped floor does
     new_pair = Accepted(2, hashlib.sha256(new.keys).hexdigest())
     raises(NodeListRollback, lambda: fresh_old.call(last_accepted_keys=new_pair))
     assert new.call(keys_floor=2, last_accepted_keys=new_pair).keys_version == 2
@@ -811,7 +896,7 @@ def test_equal_version_with_different_bytes_is_a_rollback_and_the_same_bytes_pas
     assert higher.call(last_accepted_list=same).version == 5
     lower = b.with_tnl(encode(make_tnl(version=3)))
     raises(NodeListRollback, lambda: lower.call(last_accepted_list=same, list_floor=1))
-    raises(NodeListRollback, lambda: lower.call())                    # and the shipped floor
+    raises(NodeListRollback, lambda: lower.call())                    # and the floor, 4 here
 
 
 def test_the_two_pairs_are_independent() -> None:
@@ -1176,8 +1261,11 @@ def test_time_rules_on_a_synthetic_list() -> None:
 
 def test_extreme_clock_values_never_overflow() -> None:
     b = bundle()
-    raises(NodeListExpired, lambda: b.call(now=datetime.max.replace(tzinfo=timezone.utc)))
-    raises(NodeListNotYetValid, lambda: b.call(now=datetime.min.replace(tzinfo=timezone.utc)))
+    latest, earliest = (d.replace(tzinfo=timezone.utc) for d in (datetime.max, datetime.min))
+    raises(NodeListSealExpired, lambda: b.call(now=latest))           # the pin's dates come first
+    raises(NodeListSealNotYetValid, lambda: b.call(now=earliest))
+    raises(NodeListExpired, lambda: b.call_openpgp(now=latest))       # no pin dates in this lane
+    raises(NodeListNotYetValid, lambda: b.call_openpgp(now=earliest))
     far = bundle(tnl_doc=make_tnl(issued="9999-12-31T00:00:00Z", expires="9999-12-31T23:59:59Z"))
     raises(NodeListNotYetValid, far.call)
     huge = timedelta.max
@@ -1209,25 +1297,37 @@ FUZZ = settings(
     suppress_health_check=[HealthCheck.too_slow])
 REAL_TNL, REAL_TNL_SIG = (FIX / "tnl.json").read_bytes(), (FIX / "tnl.json.sig").read_bytes()
 REAL_KEYS = (FIX / "trusted-keys.json").read_bytes()
-REAL_KEYS_SIG = (FIX / "trusted-keys.json.sig").read_bytes()
+REAL_KEYS_SEAL = (FIX / "trusted-keys.p7s").read_bytes()
 REAL_BLOCKS = [e["publicKey"] for e in json.loads(REAL_KEYS)["keys"]] + [
     (FIX / "keylist-key.asc").read_text("ascii")]
-NOW_REAL = datetime(2026, 10, 16, 12, 0, 0, tzinfo=timezone.utc)
+NOW_REAL = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+# the chain recorded before the seal, for the deprecated lane
+OLD_KEYS_SIG = (FIX / "trusted-keys.v1.json.sig").read_bytes()
+OLD_REAL = dict(tnl=(FIX / "tnl.v4.json").read_bytes(), keys_sig=OLD_KEYS_SIG,
+                tnl_sig=(FIX / "tnl.v4.json.sig").read_bytes(),
+                keys=(FIX / "trusted-keys.v1.json").read_bytes(), keys_seal=None,
+                anchor=EUROPEUM_KEY_LIST_ANCHOR, list_floor=4, keys_floor=1,
+                now=datetime(2026, 10, 16, 12, 0, 0, tzinfo=timezone.utc))
 
 
 def _real(**over: Any) -> Any:
     args: dict[str, Any] = dict(
-        tnl=REAL_TNL, tnl_sig=REAL_TNL_SIG, keys=REAL_KEYS, keys_sig=REAL_KEYS_SIG,
+        tnl=REAL_TNL, tnl_sig=REAL_TNL_SIG, keys=REAL_KEYS, keys_seal=REAL_KEYS_SEAL,
         environment="prod", now=NOW_REAL, last_accepted_list=None, last_accepted_keys=None)
     args.update(over)
     return verify_node_list(**args)
 
 
+def _real_openpgp(keys_sig: bytes) -> Any:
+    with pytest.deprecated_call():
+        return _real(**{**OLD_REAL, "keys_sig": keys_sig})
+
+
 @functools.cache
-def _baseline() -> Any:
-    """The real chain's result, computed on first use: a verifier regression must show up
+def _baselines() -> tuple[Any, Any]:
+    """The real chains' results, computed on first use: a verifier regression must show up
     as named test failures, not as a collection error of this whole module."""
-    return _real()
+    return _real(), _real_openpgp(OLD_KEYS_SIG)
 
 
 _ops = st.lists(st.tuples(st.sampled_from(["flip", "insert", "delete", "truncate"]),
@@ -1287,7 +1387,7 @@ def test_fuzz_the_low_level_readers(data: bytes, pos: int, bits: int) -> None:
        st.binary(max_size=200))
 def test_fuzz_the_verifier_on_arbitrary_bytes(a: bytes, b: bytes, c: bytes, d: bytes) -> None:
     try:
-        _real(tnl=a, tnl_sig=b, keys=c, keys_sig=d)
+        _real(tnl=a, tnl_sig=b, keys=c, keys_seal=d)
     except NodeListError:
         pass
 
@@ -1296,18 +1396,17 @@ def test_fuzz_the_verifier_on_arbitrary_bytes(a: bytes, b: bytes, c: bytes, d: b
 @given(_ops)
 def test_fuzz_mutated_signature_files_give_the_same_answer_or_a_typed_error(
         ops: list[tuple[str, int, int]]) -> None:
-    for name in ("tnl_sig", "keys_sig"):
-        original = REAL_TNL_SIG if name == "tnl_sig" else REAL_KEYS_SIG
-        mutated = apply_ops(original, ops)
+    lanes = ((lambda sig: _real(tnl_sig=sig), REAL_TNL_SIG), (_real_openpgp, OLD_KEYS_SIG))
+    for (verify, original), baseline in zip(lanes, _baselines()):
         try:
-            result = _real(**{name: mutated})
+            result = verify(apply_ops(original, ops))
         except NodeListError:
             continue
-        assert result == _baseline()   # an accepted mutation (the unhashed area) changes nothing
+        assert result == baseline      # an accepted mutation (the unhashed area) changes nothing
 
 
 @FUZZ
-@given(_ops, st.sampled_from([0, 1, 2]))
+@given(_ops, st.sampled_from(range(len(REAL_BLOCKS))))
 def test_fuzz_mutated_key_blocks_give_the_same_key_or_a_typed_error(
         ops: list[tuple[str, int, int]], which: int) -> None:
     armored = REAL_BLOCKS[which]
@@ -1324,7 +1423,7 @@ def test_fuzz_mutated_key_blocks_give_the_same_key_or_a_typed_error(
         assert key == baseline or key.fingerprint != baseline.fingerprint
 
 
-@pytest.mark.parametrize("which", [0, 1, 2])
+@pytest.mark.parametrize("which", range(len(REAL_BLOCKS)))
 def test_every_prefix_of_a_key_block_and_a_signature_file_is_typed(which: int) -> None:
     binary = _openpgp.dearmor(REAL_BLOCKS[which])
     baseline = _openpgp.read_public_key_block(REAL_BLOCKS[which])
@@ -1334,7 +1433,7 @@ def test_every_prefix_of_a_key_block_and_a_signature_file_is_typed(which: int) -
             assert key == baseline
         except OpenPgpError:
             pass
-    for data in (REAL_TNL_SIG, REAL_KEYS_SIG):
+    for data in (REAL_TNL_SIG, OLD_KEYS_SIG):
         for n in range(len(data) + 1):
             try:
                 _openpgp.read_signatures(data[:n])

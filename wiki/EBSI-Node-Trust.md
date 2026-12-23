@@ -3,14 +3,15 @@
 `openvc_ebsi` is read-only: it resolves `did:ebsi` and reads the EBSI registries through an
 https-only host allow-list (see [Trust anchors](Trust)). Which hosts belong on that
 allow-list stopped being obvious. **EBSI Core API v1 has no fixed production host.** A
-client picks a *node* from a signed **Trusted Nodes List** (TNL), an OpenPGP-signed JSON
-document served at <https://tnl.ebsi.eu>. This page says where reads go today, how to
+client picks a *node* from a signed **Trusted Nodes List** (TNL), a JSON document served at
+<https://tnl.ebsi.eu>. This page says where reads go today, how to
 obtain and verify the list, how to turn a verified list into an explicit allow-list, and
 what a signed list does **not** prove.
 
-Every dated statement below was measured or read on **2026-10-16** and comes from
+Every dated statement below was measured or read on the day it gives: **2026-10-16** for the
+registries, **2026-12-23** for the signed list. They come from
 [ADR-0009](https://github.com/luisgf/openvc/blob/main/docs/adr/ADR-0009-ebsi-core-api-v1-and-node-trust.md),
-which records the requests behind it. A dated statement is an observation, not a guarantee,
+which records the requests behind them. A dated statement is an observation, not a guarantee,
 and this ecosystem is moving. Where the ADR gives no measurement, the text says *to be
 measured*.
 
@@ -19,7 +20,7 @@ expires in at most 90 days. The library does ship both halves of the work. The f
 `openvc_ebsi.http.get_tnl_files()`, which returns the four signed documents as unauthenticated
 bytes through a client that allow-lists `tnl.ebsi.eu` alone. The verify half is
 `openvc_ebsi.nodes.verify_node_list` ([#319](https://github.com/luisgf/openvc/issues/319)): a
-pure, offline check of the chain with one pinned Europeum key-list key, described under
+pure, offline check of the chain with Europeum's seal certificate pinned, described under
 [Trust anchors](Trust). The sections below say what that verification entails, so you can judge
 it, or do it yourself in your own stack.
 
@@ -83,8 +84,8 @@ default. As of 2026-10-16:
 | `production` | `api.ebsi.eu` | **Not a node.** No HTTP response was obtained: of four addresses, two did not accept a connection in about 3 s and 6 s, and the one that answered presented a certificate for an Amazon Lightsail wildcard that does not cover `api.ebsi.eu`, so verification stops at the handshake (curl exit 60). Whether any address serves a certificate valid for the name is not established. |
 | `preprod`, `prod` | none | The TNL's own names for Core API v1: **no fixed host**, so `for_ebsi("preprod")` and `for_ebsi("prod")` raise `NodeDerivedEnvironment` (an `UnknownEbsiEnvironment`) and point at `verify_node_list` and `for_nodes`, below. `prod` is not `production`. |
 
-Production nodes are `api.ebsi.<operator domain>` hosts taken from the TNL: 10 of them in list
-version 4. The names stay as they are for now (an unknown name is `UnknownEbsiEnvironment`), by
+Production nodes are `api.ebsi.<operator domain>` hosts taken from the TNL: 11 of them in list
+version 5. The names stay as they are for now (an unknown name is `UnknownEbsiEnvironment`), by
 the maintainer's decision of 2026-10-19 on
 [#325](https://github.com/luisgf/openvc/issues/325): `pilot` is deprecated in favour of
 `legacy-pilot`; `conformance` and `production` are kept, documented here and silent (no
@@ -97,57 +98,73 @@ complete today, as the table says.
 
 ## Getting the nodes
 
-The TNL is a short chain: one pinned key, and two documents signed with OpenPGP. It is served at
-<https://tnl.ebsi.eu> and published in the public repository
-<https://gitlab.com/europeum/public/trusted-nodes-list> (its README and `public/` directory):
+The TNL is a short chain: one pinned certificate, a key list sealed with it, and the node list
+itself, signed by the keys in the key list. It is served at <https://tnl.ebsi.eu> and published
+in the public repository <https://gitlab.com/europeum/public/trusted-nodes-list> (its README and
+`public/` directory):
 
 ```text
-Europeum key-list key   (pinned out of band; the one thing a verifier trusts up front)
-      | signs trusted-keys.json.sig
+Europeum's seal certificate   (pinned out of band; the one thing a verifier trusts up front)
+      | seals trusted-keys.json: trusted-keys.p7s, a qualified electronic seal (CMS / CAdES)
       v
-trusted-keys.json       (version, threshold, the custodians' public keys)
-      | the custodians sign tnl.json.sig
+trusted-keys.json             (version, threshold, the custodians' public keys)
+      | the custodians sign tnl.json: tnl.json.sig (OpenPGP)
       v
-tnl.json                (version, keysVersion, issued, expires, nodes per environment)
+tnl.json                      (version, keysVersion, issued, expires, nodes per environment)
 ```
 
-Five files make up the chain: `tnl.json`, `tnl.json.sig`, `trusted-keys.json`,
-`trusted-keys.json.sig` and `keylist-key.asc`. ADR-0009's appendix downloads and
-fingerprint-checks them like this:
+**The first link changed in December 2026.** Until then a "key-list key" signed
+`trusted-keys.json` with OpenPGP (`trusted-keys.json.sig`, `keylist-key.asc`). Those two files
+now answer 404. openvc 1.37.0 to 1.39.0 only knows the old link, so it refuses every current list
+([#464](https://github.com/luisgf/openvc/issues/464)): upgrade.
+
+Four files make up the chain: `tnl.json`, `tnl.json.sig`, `trusted-keys.json` and
+`trusted-keys.p7s`. A fifth, `seal-cert.pem`, is the certificate to pin; the seal carries a copy
+of it, which proves nothing by itself. To look at them:
 
 ```sh
-for f in tnl.json tnl.json.sig trusted-keys.json trusted-keys.json.sig keylist-key.asc; do
+for f in tnl.json tnl.json.sig trusted-keys.json trusted-keys.p7s seal-cert.pem; do
   curl -fsS --proto =https -o "$f" "https://tnl.ebsi.eu/$f"
 done
-gpg --show-keys --with-fingerprint keylist-key.asc
+openssl x509 -in seal-cert.pem -noout -subject -issuer -serial -dates -fingerprint -sha256
 ```
 
-The live chain on 2026-10-16: list version 4 with `keysVersion` 1, issued 2026-10-06T13:33:18Z
-and expiring 2027-01-04T13:33:18Z (90.0 days); 10 prod, 12 preprod and 23 pilot nodes (45 URLs,
-27 distinct operator domains); a key list at version 1 with `threshold` 2 and exactly two
-custodians, so there is no redundancy. The files are served with `cache-control: public,
-max-age=300, must-revalidate` and an `etag`.
+The live chain on 2026-12-23: list version 5 with `keysVersion` 3, issued 2026-12-17T13:03:22Z
+and expiring 2027-03-17T13:03:22Z (90.0 days); 11 prod, 13 preprod and 23 pilot nodes (47 URLs,
+27 distinct operator domains); a key list at version 3 with `threshold` 2 and three custodians,
+so one custodian key can be lost without blocking the next list. The files are served with
+`cache-control: public, max-age=300, must-revalidate` and an `etag`.
 
-**The one thing you pin.** The key-list key is a v4 ECDSA P-256 key created
-2026-09-30T09:13:54Z. On 2026-10-16 its fingerprint read
-`ACCC 82E5 FC89 02F1 1492 9481 747C B65C FB75 74F9`, and the hub repository, the TNL repository
-and the file served at `tnl.ebsi.eu` all agreed on it. **Read that as a dated observation, not as
-a value to copy from here.** All three channels are Europeum's: their agreement shows the
-publisher is consistent, not that the key is genuine. An out-of-band confirmation from
-Europeum would be stronger. openvc ships this key as `EUROPEUM_KEY_LIST_ANCHOR`
-(`openvc_ebsi.nodes`), pinned on the consistency of Europeum's channels only; whether that
-ceremony suffices is ADR-0009 open question 2, and a wiki page is not a channel to trust a fingerprint from.
-Never download the pinned key at verification time. The TNL README calls this key a stopgap
-until Europeum's qualified electronic seal replaces it.
+**The one thing you pin.** The seal certificate names EUROPEUM BIPO
+(`organizationIdentifier` `VATBE-1011199165`), was issued by the qualified CA `GlobalSign GCC E45
+Qualified QSCD Signing CA 2020`, and is valid from 2026-10-28 to **2027-10-29T13:18:03Z**. On
+2026-12-23 its SHA-256 fingerprint read
+`1E753EE0BE8AB9B09C78F5BB21D8277FA7119B6BF53482F61663261783DD5A2D`. **Read that as a dated
+observation, not as a value to copy from here**: a wiki page is not a channel to trust a
+fingerprint from. What ADR-0009 found when it checked it:
+
+- the file served at `tnl.ebsi.eu`, the TNL repository, the hub's guide and Europeum's own
+  JavaScript library agree on it;
+- **the README of the TNL repository prints a different fingerprint** (it starts with `D3CF33FB`),
+  which matches no file that Europeum serves. Its other values are right, so it is most likely a
+  mistake, but if you follow that README literally your check fails;
+- the EU Trusted Lists name the CA that issued it, which is evidence that is not Europeum's own.
+
+An out-of-band confirmation from Europeum would be stronger still (ADR-0009, open question 2).
+openvc ships the certificate in `EUROPEUM_SEAL_ANCHORS` (`openvc_ebsi.nodes`). Never download it
+at verification time. **It expires**: every pin of it stops working at that instant, so whoever
+pins it, openvc included, has to pin its successor before then.
 
 ## What verifying it entails
 
 The publisher's own rules (the README's "Verify the list", as ADR-0009 summarises them) are a
 checklist. Fail closed on any item that does not hold.
 
-- [ ] `trusted-keys.json` verifies against the pinned key-list key.
-- [ ] A signature counts only if it is valid, made by an allowed key identified by its **primary**
-  fingerprint, ECDSA with SHA-256, SHA-384 or SHA-512, over a **binary** document.
+- [ ] `trusted-keys.p7s` is a valid seal over the exact bytes of `trusted-keys.json`, made with the
+  **pinned** certificate, and that certificate is inside its validity period. A valid seal made
+  with any other certificate does not count, whoever issued it and whatever name it carries.
+- [ ] A signature on `tnl.json` counts only if it is valid, made by a custodian key identified by
+  its **primary** fingerprint, ECDSA with SHA-256, SHA-384 or SHA-512, over a **binary** document.
 - [ ] **Any invalid signature rejects the file.** Signers that are not allowed are ignored. A key
   that signs twice counts once.
 - [ ] At least `threshold` **distinct** custodians signed `tnl.json`.
@@ -162,20 +179,33 @@ checklist. Fail closed on any item that does not hold.
   `https://api.ebsi.`) and appears once.
 - [ ] Keep the last accepted list until its own `expires`; refresh about hourly with
   `If-None-Match`.
-- [ ] Never download the pinned key at runtime.
+- [ ] Never download the pinned certificate at runtime.
 
-**Method.** Follow the TNL README's `gpg` procedure, or use an OpenPGP library in your own
-stack. Authenticate before you parse: read the custodians' key blocks only after the pinned key
-has verified `trusted-keys.json`, and `tnl.json` only after the threshold is met. The only
-command ADR-0009 gives is the fingerprint check above. A complete command sequence for the two
-detached signatures is *to be measured* and is not reproduced here: run whatever you use
-against the then-live list, and against tampered copies, before you rely on it. ADR-0009
-reports that its (uncommitted) scratch verifier rejected each of these, and a verifier of
-yours should too:
+**Method.** The TNL README (2026-12-17) gives the publisher's procedure: OpenSSL 3 or later for
+the seal, `gpg` in a throw-away keyring for the custodians' signatures. Authenticate before you
+parse: read the custodians' key blocks only after the seal over `trusted-keys.json` has verified,
+and `tnl.json` only after the threshold is met. For the seal, this is an independent check of
+what `verify_node_list` does:
+
+```sh
+# pinned.pem is the certificate YOU pinned, not the copy you have just downloaded
+openssl cms -verify -binary -cades -inform DER -in trusted-keys.p7s -content trusted-keys.json \
+  -CAfile pinned.pem -partial_chain -purpose any -out /dev/null
+```
+
+Measured on 2026-12-23 with OpenSSL 3.5.9 and 4.1.0: exit code 0 for the live files, and 4 for
+each of these: one flipped bit in the document, an appended newline, one flipped bit in the
+signature, the seal of another version, and a seal by another key whose certificate carries the
+same names. It uses the system clock for the certificate's dates and does not look at revocation.
+(`/usr/bin/openssl` on macOS is LibreSSL, whose `cms` command cannot do this.)
+
+Whatever you use for the custodians' signatures, run it against tampered copies before you rely
+on it. ADR-0009 reports that its (uncommitted) scratch verifier rejected each of these, and a
+verifier of yours should too:
 
 - a changed host name in `tnl.json`, one flipped bit, an appended newline;
 - one flipped bit inside a signature's `s` value;
-- a signature checked against the wrong key, and `tnl.json.sig` offered for `trusted-keys.json`;
+- a signature checked against the wrong key;
 - only one of the two custodian signatures (below the threshold).
 
 It also found that the same signature presented twice counts as one signer.
@@ -203,6 +233,10 @@ rule.) Store the pair only after the
 whole chain has been accepted. Nothing can force a caller to store an honest value: starting
 again from no stored pair is always possible, and then only a version floor bounds replay:
 `verify_node_list` ships two (ADR-0009 D3), and it takes your stored pairs as required arguments.
+
+This is not theoretical. List version 4 is valid until 2027-01-04, and the two custodians who
+signed it are still custodians in key list version 3, so under today's key list every signature on
+it is good. Only your stored pair, or a floor of 5, refuses it.
 
 ## From a verified list to an explicit allow-list
 
@@ -458,9 +492,15 @@ The list authenticates the **operator**, not the **data**.
   to you. This page prescribes neither a pattern nor a helper: `for_nodes` reads from one node at
   a time and treats a 404 as that node's answer, and whether to confirm one on a second node is
   an open question (ADR-0009, open question 5).
-- The chain's real root is the single key-list key. With it an attacker can substitute
-  `trusted-keys.json` (the custodians and the threshold) and then sign any list; the two-custodian
-  threshold only protects against compromise of the custodians.
+- The chain's real root is one key, the one in Europeum's seal certificate. With it an attacker can
+  substitute `trusted-keys.json` (the custodians and the threshold) and then sign any list; the
+  two-custodian threshold only protects against compromise of the custodians.
+- **Nobody tells openvc that the seal certificate was revoked.** The certificate is pinned, so its
+  issuer, its revocation status and the EU Trusted Lists are not consulted. If Europeum loses that
+  key, stop using the list, or pass `seal_anchors=` without it, until a release drops the pin.
+- The sealed key list names no environment and no purpose. On 2026-12-23 the publisher's test host,
+  `tnl-test.ebsi.eu`, served the same bytes as production. A key list for testing, sealed with the
+  same certificate, would verify as a production one.
 - DNS or certificate compromise of one listed host is not defended. The
   `address_guard=AddressGuard()` guard (opt-in on `EbsiHttpClient` and `for_ebsi`, on by default
   in `for_nodes`) refuses a listed name that resolves to a non-public address and
@@ -476,7 +516,7 @@ The list authenticates the **operator**, not the **data**.
 `api.ebsi.*` authenticates nothing. The part after `ebsi.` is whatever domain the operator owns,
 so `api.ebsi.attacker.example` needs only a domain the attacker controls, a public certificate
 for it (domain validation) and a registry response. A suffix rule fails the other way: none of the
-45 node hosts in list version 4 is under `ebsi.eu`, and the 27 operator domains include
+47 node hosts in list version 5 is under `ebsi.eu`, and the 27 operator domains include
 second-level and third-party zones (one pilot node is under `trafficmanager.net`, a shared cloud
 zone whose takeover profile differs from an operator-owned domain: an inference, not tested).
 The publisher's prefix check is useful only *after* a list has been authenticated, where it
@@ -513,15 +553,17 @@ As of 2026-10-16:
 
 ## What to watch
 
-- **2026-10-22**: the EBSI Ecosystem Roadshow & Business Launch in Bucharest, announced on the
-  ebsi.eu home page. That is the organiser's own page with no second source, and it announces an
-  event, not that a production API goes live. Look for SLA, pricing and access terms for automated
+- **After 2026-10-22**, the day announced for the EBSI Business Launch in Bucharest. This page has
+  not been re-checked for what it changed. Look for SLA, pricing and access terms for automated
   readers, a change to the 20 requests per second limit, and a working certificate for
   `api.ebsi.eu`.
-- **2027-01-04**: list version 4 expires. Expect a new version before then. If none appears,
+- **2027-03-17**: list version 5 expires. Expect a new version before then. If none appears,
   every strict client fails closed.
+- **2027-10-29**: the seal certificate expires. Europeum says it will publish the next one before
+  then. Upgrade openvc before that date, or pin the successor yourself in `seal_anchors` once you
+  have checked it; otherwise `verify_node_list` refuses every list from that instant on.
 - **The hub changelog** (<https://hub.ebsi.eu/api/changelog>) for Core API v1 amendments and a
   legacy retirement date, and the [migration guide](https://hub.ebsi.eu/api/migration-guide).
 - **The TNL repository and `trusted-keys.json`**: a new key-list `version`, a change of threshold
-  or custodians, and the switch from the key-list key to Europeum's qualified electronic seal.
+  or custodians, a new `seal-cert.pem`, and a correction of the README's fingerprint.
 - **Prod content**: the single seeded issuer, and `ES256K` in the roots.

@@ -18,7 +18,9 @@ landed through its own pull request. Browse it by milestone:
   has none, and a client picks a node from the signed Trusted Nodes List.
   [ADR-0009](adr/ADR-0009-ebsi-core-api-v1-and-node-trust.md) records how `openvc_ebsi`
   follows that, and the maintainer accepted part of it on 2026-10-16: a pure, stateless
-  list verifier on an ECDSA-only OpenPGP reader (it vendors the anchor, never the list)
+  list verifier on an ECDSA-only OpenPGP reader (it vendors the anchor, never the list; since
+  December 2026 that anchor is Europeum's qualified-seal certificate, which expires on
+  2027-10-29, [#464](https://github.com/luisgf/openvc/issues/464))
   and an explicit ES256K opt-in (`VcJwtProofSuite(allow_es256k=True)`, #323, implemented in
   1.37.0); the other open questions stay open. The work was filed
   as [#321](https://github.com/luisgf/openvc/issues/321) (Core v1 adapters), [#319](https://github.com/luisgf/openvc/issues/319) (the verifier),

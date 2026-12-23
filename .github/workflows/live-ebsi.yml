@@ -12,12 +12,14 @@ name: Live EBSI smoke
 #             record from each, require the two parsed results to agree. Alarms on a change
 #             of the Core v1 shapes or of the per-node hosts. It reads no error response,
 #             so the Problem Details type stays pinned by the golden fixtures alone.
-#   tnl-watch the Trusted Nodes List itself, verified with the SHIPPED anchor and floors and a
-#             real clock: red 14 days (dispatch input warn_days) before the list expires, when
+#   tnl-watch the Trusted Nodes List itself, verified with the SHIPPED seal pins and floors and
+#             a real clock: red 14 days (dispatch input warn_days) before the list expires, when
 #             tnl.json or trusted-keys.json is at a version other than the one last seen
-#             (tests/test_ebsi_live.py), or when the served keylist-key.asc is not the recorded
-#             file. See docs/adr/ADR-0009 ("What to watch"). Nothing is opened or changed
-#             automatically: a red run is the cue for a by-hand, test-only PR.
+#             (tests/test_ebsi_live.py), when the served seal-cert.pem is not a shipped pin, or
+#             45 days before the pin that made the served seal expires. See docs/adr/ADR-0009
+#             ("What to watch"). Nothing is opened or changed automatically: a red run is the cue
+#             for a by-hand PR (test-only for a version; a release for a pin). It tests THIS
+#             checkout, so a pin that is merged but not released is still an outage for users.
 #
 # Schedule: Mondays run all three lanes. Every other day runs tnl-watch alone (five small
 # GETs), so the expiry warning lands within a day of the 14-day mark. The daily entry skips
