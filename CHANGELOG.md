@@ -22,6 +22,11 @@ All notable changes to **openvc** are documented here. The format follows
   - A schema credential does not inherit the list: if its own status resolves to such a value,
     the credential that names it is refused, whatever the policy says. To avoid that, validate
     no schemas (leave out `resolve_credential_schema`).
+  - **This is an exception to the versioning policy**, which makes "a default that changes a
+    security decision" MAJOR. The maintainer decided on 2026-12-23 to ship it in a MINOR, for
+    this case alone: the change only reaches values whose meaning openvc cannot tell, and
+    listing them gives the same result as 1.39.0, except for the status of a schema credential.
+    `wiki/Versioning-and-Deprecation.md` records the exception and keeps the rule.
   - Not changed: `check_token_status` still reports any value and refuses none, and with
     `require_status=False` a status that openvc has no resolver for, or whose shape it does
     not know, is still skipped.
