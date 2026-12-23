@@ -476,6 +476,7 @@ def test_revoked_credential_with_a_deep_id_never_aborts_the_batch():
 def test_revoked_message_does_not_repr_a_container_id():
     revoked_list = {"type": "BitstringStatusListCredential",
                     "credentialSubject": {"type": "BitstringStatusList",
+                                          "statusPurpose": "revocation",
                                           "encodedList": encode_bitstring(b"\x04" + bytes(31))}}
     bad = _signed_jwt(VC_JWT_HEADER, _vc_jwt_payload(
         {"type": "BitstringStatusListEntry", "statusListIndex": "5",
@@ -518,9 +519,9 @@ def _corrupt_deflate_list() -> str:
 @pytest.mark.parametrize("resolved", [
     None, [], "a string", "deep",
     {"credentialSubject": {"statusPurpose": "deep", "encodedList": "x"}},
-    {"credentialSubject": {"encodedList": "deep"}},
-    {"credentialSubject": {"encodedList": 5}},
-    {"credentialSubject": {"encodedList": "corrupt-deflate"}},
+    {"credentialSubject": {"statusPurpose": "revocation", "encodedList": "deep"}},
+    {"credentialSubject": {"statusPurpose": "revocation", "encodedList": 5}},
+    {"credentialSubject": {"statusPurpose": "revocation", "encodedList": "corrupt-deflate"}},
 ], ids=["none", "list", "str", "deep", "deep-purpose", "deep-encodedList",
         "int-encodedList", "corrupt-deflate"])
 def test_w3c_resolved_list_shapes_fail_typed(resolved):

@@ -4,6 +4,20 @@ All notable changes to **openvc** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims for
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.1] — unreleased
+
+### Fixed
+
+- **A W3C status list must declare `statusPurpose`, and a list with several purposes is
+  accepted** ([#405](https://github.com/luisgf/openvc/issues/405)). On v1.39.0 a list with no
+  purpose (or `null`, `""`, `[]`) answered revocation and suspension entries alike, and a list
+  declaring `["revocation", "suspension"]` was refused. Now
+  `credentialSubject.statusPurpose` must be a non-empty string or a non-empty array of them
+  (Bitstring Status List v1.0 §2.2), one of which equals the entry's purpose (§3.2); anything
+  else is `StatusListError`. It applies to `BitstringStatusListEntry` and
+  `StatusList2021Entry`. A list published without `statusPurpose` is now refused. Found by
+  the internal security review of 2026-11-07 (`test_status_purpose_rule.py`).
+
 ## [1.39.0] — 2026-12-05
 
 ### Added
